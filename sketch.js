@@ -24,20 +24,25 @@ const SPACE = "demo"; // 사진 경로도 demo/ 로 시작
 const POLL_MS = 15000; // 기록을 기다리는 화면에서 서버의 새 기록을 확인하는 간격
 
 /* 트래킹 설정 — 카메라 트래킹은 이곳 숫자만 바꾸면 됩니다. (px는 분석 이미지 기준)
-   · 도구를 자주 놓치면: MATCH_OK ↓, SEARCH ↑   · 다른 물체로 옮겨 가면: MATCH_OK ↑
-   · 작은 동작도 세려면: MIN_TRAVEL ↓            · 떨림까지 세면: MIN_TRAVEL ↑ */
+   방식: 사용자가 네모로 감싼 밀대 헤드 안의 여러 점을 광학 흐름(Lucas-Kanade)으로 추적하고,
+         카메라 자체의 움직임(배경 점들의 움직임)과 구분해 '도구만의 움직임'을 구합니다. */
 const TRACK = {
-  ANALYSIS_SIZE: 240, // 분석용으로 줄인 카메라 이미지의 긴 변(px). 영상 전체를 비율 그대로 줄여 분석
-  ANALYSIS_MS: 66, // 분석 간격(ms) — 약 15fps
-  PATCH: 9, // 터치한 곳에서 기억하는 도구 모양의 반지름(px) → 19×19
-  SEARCH: 22, // 한 프레임 사이에 도구를 찾는 범위(px)
-  MATCH_OK: 0.6, // 기억한 도구 모양과의 일치도(0~1)가 이 이상이어야 '도구를 찾음'
-  MATCH_REACQUIRE: 0.7, // 놓친 뒤 다시 찾을 때는 더 엄격하게
-  LOST_FRAMES: 5, // 일치하는 곳을 이만큼 연속으로 못 찾으면 '놓침' (약 0.3초)
-  REACQUIRE_MS: 2000, // 놓친 뒤 이 시간 동안은 마지막 위치 주변에서 다시 찾아봄 → 그 뒤엔 다시 터치 안내
-  UPDATE_SCORE: 0.85, // 일치도가 이 이상일 때만 도구 모양을 조금씩 갱신(멀어지며 작아지는 변화 반영)
-  UPDATE_RATE: 0.1,
-  SHAKE_PX: 4, // 배경이 한 프레임에 이 이상 움직이면 카메라 흔들림 → 그 순간은 세지 않음
+  ANALYSIS_SIZE: 320, // 분석용으로 줄인 카메라 영상의 긴 변(px). 영상 전체를 비율 그대로 줄여 분석
+  ANALYSIS_MS: 50, // 분석 간격(ms) — 약 20fps. 빠른 밀대 동작을 놓치지 않도록
+  LEVELS: 3, // 광학 흐름 피라미드 단계 (빠른 움직임 대응)
+  WIN: 4, // 점 하나를 비교하는 창의 반지름(px) → 9×9
+  MIN_TEXTURE: 6, // 헤드 안에서 이보다 무늬가 약한 점은 추적에 쓰지 않음
+  BG_TEXTURE: 1.5, // 배경 점은 바닥 결처럼 약한 무늬도 사용 (카메라 움직임 측정용)
+  GRID: 7, // 헤드 영역 안에서 추적하는 점: 7×7
+  FB_MAX: 2, // 앞으로 추적한 점을 거꾸로 추적했을 때 원래 자리와의 오차(px). 이보다 크면 신뢰하지 않음
+  MIN_POINTS: 5, // 믿을 만한 점이 이보다 적으면 '놓침'
+  MOVE_PX: 0.6, // 배경과 이만큼 이상 다르게 움직인 점만 '도구의 움직임'으로 봄
+  LOOK_OK: 0.45, // 처음 지정한 헤드 모양과의 일치도(0~1). 이보다 낮으면 다른 곳(바닥 등)으로 보고 놓침 처리
+  LOST_FRAMES: 3, // 연속으로 이만큼 실패하면 진행 중이던 왕복을 버림
+  REACQUIRE_MS: 2500, // 놓친 뒤 이 시간 동안 마지막 위치 주변에서 헤드 모양을 다시 찾음 → 그 뒤엔 다시 지정 안내
+  REACQUIRE_OK: 0.62, // 다시 찾을 때의 모양 일치도 기준
+  TAP_BOX: [0.28, 0.15], // 드래그 없이 한 번 터치했을 때 만드는 네모 크기(카메라 화면 너비 대비 가로·세로)
+  SHAKE_PX: 8, // 배경이 한 프레임에 이 이상 움직이면 카메라 흔들림 → 그 순간은 세지 않음
   MIN_TRAVEL: 0.06, // 위 또는 아래로 최소 이만큼(분석 이미지 높이 대비) 움직여야 유효한 이동
   VERTICAL_RATIO: 1.2, // 세로 이동이 가로 이동의 이 배수 이상일 때만 위아래 이동으로 인정 (좌우 이동 제외)
   MIN_STROKE_MS: 150, // 한 번의 위/아래 이동이 이보다 빠르면 튐으로 보고 무시
@@ -1023,7 +1028,7 @@ PAGES.camera = () => {
         <h1 class="title">청소하는 모습을 보여주세요!</h1>
         <p class="caption">${esc(run.zoneName)} · 사용 도구 <b style="color:var(--ink);font-weight:600">${esc(run.tool)}</b></p>
       </div>
-      <div class="cam live on" id="cam" data-act="target" aria-label="카메라 화면. 청소 도구를 터치하면 그 도구를 따라가요">
+      <div class="cam live on" id="cam" aria-label="카메라 화면. 밀대 헤드를 드래그해 네모로 감싸면 그 도구를 따라가요">
         <video playsinline muted autoplay></video>
         <span class="cam-pill" id="track-pill" data-tone="rec"><i class="dot"></i><span>카메라를 맞추는 중</span></span>
         <div class="countdown"></div><div class="flash"></div>
@@ -1032,7 +1037,7 @@ PAGES.camera = () => {
         <div><p class="stat-label">청소 시간</p><p class="stat-value num" id="t-time">00:00</p></div>
         <div><p class="stat-label">청소 횟수</p><p class="stat-value num"><span id="t-count">0</span><small>회</small></p></div>
       </div>
-      <p class="live-hint" id="t-hint">화면에서 밀대·스퀴지의 헤드 부분을 한 번 터치하면 그 도구를 따라가요 · 위로 올렸다가 내리면 1회</p>`,
+      <p class="live-hint" id="t-hint">밀대·스퀴지 헤드를 손가락으로 드래그해 네모로 감싸 주세요 (한 번 터치하면 기본 크기) · 위로 올렸다가 내리면 1회</p>`,
     foot: `<div class="btn-row"><button class="btn soft tap" data-act="cancel">취소</button><button class="btn tap" data-act="finish">청소 끝내기</button></div>`,
     back: () => toast("청소를 끝내거나 취소한 뒤 이동할 수 있어요."),
     mount: (el) => {
@@ -1046,21 +1051,6 @@ PAGES.camera = () => {
         });
     },
     actions: {
-      // 청소 도구 지정: 터치한 화면 위치를 실제 카메라 영상 좌표로 바꿔 그 모양을 추적
-      target: (t, event, el) => {
-        if (!app.tracker || app.run?.finishing) return;
-        const r = t.getBoundingClientRect();
-        const sx = event.clientX - r.left, sy = event.clientY - r.top;
-        const { nx, ny } = app.tracker.screenToVideo(sx, sy);
-        app.tracker.pick(nx, ny);
-        const ring = document.createElement("span");
-        ring.className = "tap-ring";
-        ring.style.left = `${sx}px`;
-        ring.style.top = `${sy}px`;
-        t.append(ring);
-        setTimeout(() => ring.remove(), 520);
-        $("#t-hint", el).textContent = "청소 도구를 지정했어요. 위로 올렸다가 내리면 1회로 세요.";
-      },
       cancel: async (t) => {
         if (t.dataset.confirm !== "1") {
           t.dataset.confirm = "1";
@@ -1204,14 +1194,14 @@ async function compressImage(file) {
   return new Promise((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("사진을 변환하지 못했어요."))), "image/jpeg", 0.82));
 }
 
-/* 청소 도구 트래커 — 터치한 도구 헤드의 '모양'을 기억했다가 매 프레임 그 모양을 다시 찾습니다.
-   1) 터치한 위치의 작은 이미지(밝기 + 색 차이)를 도구 모양으로 저장
-   2) 다음 프레임에서 직전 위치 주변(SEARCH)만 훑어 가장 비슷한 곳(정규화 상관계수)을 찾음
-      → 서랍·침대·바닥처럼 모양이 다른 곳으로 옮겨 가지 않고, 밝기가 바뀌어도 비교값이 유지됨
-   3) 배경의 몇 지점을 함께 추적해 카메라 자체의 움직임을 빼고, 크게 흔들린 순간은 세지 않음
-   4) 일치하는 곳을 못 찾으면 '놓침' → 횟수 측정을 멈추고 진행 중이던 왕복은 버림, 다시 터치 안내
-   5) 배경 기준 도구의 세로 위치로 '위로 이동 → 아래로 이동'을 확인하면 1회
-   좌표는 모두 '분석 이미지(카메라 영상 전체를 줄인 것)'의 px 기준입니다. 화면 좌표와는 startTracker에서 변환합니다. */
+/* 청소 도구 트래커 — 사용자가 네모로 감싼 밀대 헤드를 따라갑니다.
+   1) 헤드 영역 안의 여러 점을 광학 흐름으로 다음 프레임까지 추적하고, 거꾸로도 추적해 되돌아오지 않는 점은 버림
+   2) 영역 밖 배경 점들의 움직임 = 카메라 자체의 움직임(손에 든 휴대폰). 이것과 다르게 움직이는 점만 '도구'로 봄
+      → 영역 안에 바닥이 섞여 있어도 바닥 쪽으로 끌려가지 않음
+   3) 매 프레임 처음 지정한 헤드 모양(밝기 + 색 차이)과 비교 → 바닥·가구처럼 다른 모양이면 즉시 '놓침'
+   4) 놓치면 횟수 측정을 멈추고, 잠시 마지막 위치 주변에서 헤드 모양을 다시 찾음 → 못 찾으면 다시 지정 안내
+   5) 카메라 움직임을 뺀 헤드 중심의 세로 위치로 '위로 이동 → 아래로 이동'을 확인하면 1회
+   좌표는 모두 '분석 이미지(카메라 영상 전체를 줄인 것)'의 px 기준입니다. 화면 좌표와는 coverMap으로 변환합니다. */
 class CleaningTracker {
   constructor() {
     this.w = 0;
@@ -1221,20 +1211,23 @@ class CleaningTracker {
     this.activeMs = 0;
     this.lastCountAt = -Infinity;
     this.lastAt = 0;
-    this.template = null;
-    this.pos = null; // 도구 위치 {x, y}
+    this.box = null; // 헤드 영역 {x, y, w, h} (왼쪽 위 + 크기)
     this.trail = [];
-    this.pendingPick = null;
+    this.pending = null;
+    this.prev = null;
     this.resetStroke();
   }
-  // 터치한 위치(카메라 영상 비율 좌표 0~1)를 다음 프레임에서 도구로 지정
-  pick(nx, ny) {
-    this.pendingPick = { nx, ny };
+  // 사용자가 지정한 영역(카메라 영상 비율 좌표 0~1)을 다음 프레임에서 추적 대상으로 설정
+  select(box) {
+    this.pending = box;
   }
   resetStroke() {
     this.dir = 0; // 0: 아직 모름, -1: 위로 이동 중, 1: 아래로 이동 중
     this.pivot = null; // 마지막으로 방향이 바뀐 지점 {x, y, t}
     this.extreme = null; // 현재 방향에서 가장 멀리 간 지점 {x, y, t}
+  }
+  center() {
+    return { x: this.box.x + this.box.w / 2, y: this.box.y + this.box.h / 2 };
   }
   process(rgba, w, h, now) {
     const dt = this.lastAt ? Math.min(250, now - this.lastAt) : 0;
@@ -1244,161 +1237,161 @@ class CleaningTracker {
       // 영상 크기가 바뀌면 좌표가 달라지므로 다시 지정
       this.w = w;
       this.h = h;
-      if (this.template) { this.template = null; this.pos = null; this.status = "needtarget"; }
+      this.prev = null;
+      if (this.box) { this.box = null; this.status = "needtarget"; }
     }
-    // 밝기(Y)와 색 차이(R−B) 두 채널 — 회색 밀대와 나무 바닥처럼 밝기가 비슷해도 색으로 구분
-    const n = w * h;
-    const Y = new Float32Array(n), C = new Float32Array(n);
-    let sum = 0;
-    for (let i = 0, j = 0; j < n; i += 4, j++) {
-      Y[j] = 0.299 * rgba[i] + 0.587 * rgba[i + 1] + 0.114 * rgba[i + 2];
-      C[j] = rgba[i] - rgba[i + 2];
-      sum += Y[j];
-    }
-    this.Y = Y;
-    this.C = C;
-    if (sum / n < 14) { if (this.template) this.status = "dark"; return; }
-    if (this.status === "dark") this.status = "tracking";
-    if (this.pendingPick) { this.start(this.pendingPick); this.pendingPick = null; return; }
-    if (!this.template || this.status === "lost" || this.status === "needtarget" || this.status === "flat") return;
+    const frame = buildFrame(rgba, w, h);
+    const prev = this.prev;
+    this.prev = frame;
+    if (frame.mean < 14) { if (this.box) this.fail(now, "dark"); return; }
+    if (this.pending) { this.start(frame, this.pending, now); this.pending = null; return; }
+    if (!this.box || !prev || this.status === "needtarget" || this.status === "lost" || this.status === "flat") return;
 
-    const shift = this.cameraShift(); // 이번 프레임의 카메라 이동(px)
-    const shaking = Math.hypot(shift.x, shift.y) > TRACK.SHAKE_PX;
-    this.cam.x += shift.x;
-    this.cam.y += shift.y;
-    if (this.misses >= TRACK.LOST_FRAMES) {
-      // 놓친 뒤: 마지막 위치 주변을 넓게, 더 엄격한 기준으로 다시 찾기 → 시간이 지나면 다시 터치 안내
-      if (now - this.lostAt > TRACK.REACQUIRE_MS) { this.status = "lost"; return; }
-      const m = this.match(this.pos.x + shift.x, this.pos.y + shift.y, TRACK.SEARCH * 2);
-      if (m.score >= TRACK.MATCH_REACQUIRE) this.found(m, shaking, now);
-      return;
-    }
-    const m = this.match(this.pos.x + this.vel.x + shift.x, this.pos.y + this.vel.y + shift.y, TRACK.SEARCH);
-    if (m.score >= TRACK.MATCH_OK) { this.found(m, shaking, now); return; }
-    // 이번 프레임에 도구를 못 찾음 → 바로 '찾는 중'으로 표시하고 횟수 측정은 멈춤
-    this.status = "searching";
-    if (++this.misses >= TRACK.LOST_FRAMES) {
-      this.lostAt = now;
-      this.trail = [];
-      this.resetStroke(); // 진행 중이던 왕복은 버림 (다시 찾으면 처음부터)
-    }
-  }
-  // 터치한 곳의 모양을 도구로 저장
-  start({ nx, ny }) {
-    const r = TRACK.PATCH;
-    const x = Math.round(clamp(nx * this.w, r, this.w - 1 - r));
-    const y = Math.round(clamp(ny * this.h, r, this.h - 1 - r));
-    const ty = this.patch(this.Y, x, y, r), tc = this.patch(this.C, x, y, r);
-    const sy = spread(ty), sc = spread(tc);
-    if (sy < 4 && sc < 3) { this.status = "flat"; this.template = null; this.pos = null; return; } // 무늬 없는 바닥 등
-    this.template = { Y: ty, C: tc, useC: sc >= 3 };
-    this.prepTemplate();
-    this.original = { Y: ty.slice(), C: tc.slice(), useC: sc >= 3, pY: prep(ty), pC: prep(tc) }; // 처음 터치한 모양 (위치 기준)
-    this.pos = { x, y };
-    this.vel = { x: 0, y: 0 };
-    this.misses = 0;
-    this.cam = { x: 0, y: 0 };
-    this.trail = [{ x, y, t: this.lastAt }];
-    this.status = "tracking";
-    this.resetStroke();
-    this.pickAnchors();
-  }
-  found(m, shaking, now) {
-    // 갱신된 모양은 가로로 긴 헤드를 따라 조금씩 미끄러질 수 있어, 처음 터치한 모양으로 위치를 다시 맞춤
-    const o = this.match(m.x, m.y, 3, this.original);
-    if (o.score >= TRACK.MATCH_OK && o.score >= m.score - 0.1) m = { x: o.x, y: o.y, score: m.score };
-    this.vel = { x: (m.x - this.pos.x) * 0.5, y: (m.y - this.pos.y) * 0.5 };
-    this.pos = { x: m.x, y: m.y };
+    const bg = this.background(prev, frame); // 카메라 자체의 움직임
+    this.cam.x += bg.dx;
+    this.cam.y += bg.dy;
+    const shaking = bg.ok && Math.hypot(bg.dx, bg.dy) > TRACK.SHAKE_PX; // 배경 점이 부족해 모를 때는 흔들림으로 보지 않음
+    if (this.status === "searching" || this.status === "dark") { this.reacquire(frame, bg, now); return; }
+
+    const move = this.trackBox(prev, frame, bg);
+    if (!move) { this.fail(now); return; }
+    const b = this.box;
+    const nw = clamp(b.w * move.scale, 12, this.w * 0.8), nh = nw * (b.h / b.w);
+    const c = { x: b.x + b.w / 2 + move.dx, y: b.y + b.h / 2 + move.dy };
+    this.box = { x: c.x - nw / 2, y: c.y - nh / 2, w: nw, h: nh };
+    if (c.x < 0 || c.y < 0 || c.x > this.w || c.y > this.h) { this.fail(now); return; } // 화면 밖으로 나감
+    // 처음 지정한 헤드 모양과 비교 → 바닥·가구로 옮겨 갔으면 놓침
+    const look = this.looks(frame, c.x, c.y);
+    if (look < TRACK.LOOK_OK) { this.fail(now); return; }
+    if (look > 0.8) this.refreshModel(frame, c.x, c.y);
+    this.vel = { x: move.dx, y: move.dy };
     this.misses = 0;
     this.status = shaking ? "shake" : "tracking";
-    if (m.score >= TRACK.UPDATE_SCORE) this.updateTemplate(m);
-    this.trail.push({ x: m.x, y: m.y, t: now });
+    this.trail.push({ x: c.x, y: c.y, t: now });
     while (this.trail.length && now - this.trail[0].t > TRACK.TRAIL_MS) this.trail.shift();
-    // 카메라 이동을 뺀 '배경 기준' 위치로 왕복 판정 (흔들린 순간은 건너뜀)
-    if (!shaking) this.step({ x: m.x - this.cam.x, y: m.y - this.cam.y, t: now });
+    // 카메라 움직임을 뺀 '배경 기준' 위치로 왕복 판정 (흔들린 순간은 건너뜀)
+    if (!shaking) this.step({ x: c.x - this.cam.x, y: c.y - this.cam.y, t: now });
   }
-  // 도구 모양을 조금씩 갱신하되, 처음 터치한 모양과 너무 달라지면 처음 모양으로 되돌림
-  updateTemplate(m) {
-    const t = this.template, a = TRACK.UPDATE_RATE, r = TRACK.PATCH;
-    const py = this.patch(this.Y, m.x, m.y, r), pc = this.patch(this.C, m.x, m.y, r);
-    for (let i = 0; i < t.Y.length; i++) { t.Y[i] += (py[i] - t.Y[i]) * a; t.C[i] += (pc[i] - t.C[i]) * a; }
-    if (ncc(t.Y, this.original.Y) < 0.5) { t.Y = this.original.Y.slice(); t.C = this.original.C.slice(); }
-    this.prepTemplate();
+  // 지정한 영역을 추적 대상으로 저장
+  start(frame, sel, now) {
+    const box = {
+      x: clamp(sel.x, 0, 1) * this.w, y: clamp(sel.y, 0, 1) * this.h,
+      w: clamp(sel.w, 0, 1) * this.w, h: clamp(sel.h, 0, 1) * this.h,
+    };
+    box.w = Math.max(16, Math.min(box.w, this.w - box.x));
+    box.h = Math.max(10, Math.min(box.h, this.h - box.y));
+    this.box = box;
+    const c = this.center();
+    const model = sampleBox(frame, c.x, c.y, box.w, box.h);
+    if (spread(model.Y) < 5 && spread(model.C) < 3) { this.status = "flat"; this.box = null; return; } // 무늬 없는 곳
+    this.model = model;
+    this.original = { Y: model.Y.slice(), C: model.C.slice() };
+    this.useC = spread(model.C) >= 3;
+    this.vel = { x: 0, y: 0 };
+    this.cam = { x: 0, y: 0 };
+    this.misses = 0;
+    this.trail = [{ x: c.x, y: c.y, t: now }];
+    this.status = "tracking";
+    this.resetStroke();
   }
-  prepTemplate() {
-    this.template.pY = prep(this.template.Y);
-    this.template.pC = prep(this.template.C);
+  // 이번 프레임에 도구를 확인하지 못함 → 바로 '찾는 중'으로 표시하고 횟수 측정 멈춤
+  fail(now, status = "searching") {
+    if (this.status !== "searching" && this.status !== "dark") this.lostAt = now;
+    this.status = status;
+    this.trail = [];
+    if (++this.misses >= TRACK.LOST_FRAMES) this.resetStroke(); // 진행 중이던 왕복은 버림
   }
-  // (cx, cy) 주변 radius 안에서 도구 모양과 가장 비슷한 위치 — 2px 간격으로 훑고 가장 좋은 곳 주변을 1px로 다듬음
-  match(cx, cy, radius, tpl = this.template) {
-    const r = TRACK.PATCH;
-    const x0 = Math.max(r, Math.round(cx - radius)), x1 = Math.min(this.w - 1 - r, Math.round(cx + radius));
-    const y0 = Math.max(r, Math.round(cy - radius)), y1 = Math.min(this.h - 1 - r, Math.round(cy + radius));
-    let best = { x: Math.round(cx), y: Math.round(cy), score: -1 };
-    for (let y = y0; y <= y1; y += 2) {
-      for (let x = x0; x <= x1; x += 2) {
-        const s = this.score(x, y, tpl);
-        if (s > best.score) best = { x, y, score: s };
+  // 놓친 뒤: 마지막 위치 주변에서 헤드 모양을 다시 찾기 → 시간이 지나면 다시 지정 안내
+  reacquire(frame, bg, now) {
+    if (now - this.lostAt > TRACK.REACQUIRE_MS) { this.status = "lost"; this.resetStroke(); return; }
+    const c0 = this.center();
+    c0.x += bg.dx;
+    c0.y += bg.dy;
+    const R = Math.max(this.box.w, this.box.h) * 1.3;
+    let best = { s: -1 };
+    for (let y = c0.y - R; y <= c0.y + R; y += 3) {
+      for (let x = c0.x - R; x <= c0.x + R; x += 3) {
+        const s = this.looks(frame, x, y);
+        if (s > best.s) best = { s, x, y };
       }
     }
-    const coarse = best;
-    for (let y = coarse.y - 1; y <= coarse.y + 1; y++) {
-      for (let x = coarse.x - 1; x <= coarse.x + 1; x++) {
-        if (x < x0 || x > x1 || y < y0 || y > y1) continue;
-        const s = this.score(x, y, tpl);
-        if (s > best.score) best = { x, y, score: s };
+    if (best.s < TRACK.REACQUIRE_OK) return;
+    for (let y = best.y - 2; y <= best.y + 2; y++) {
+      for (let x = best.x - 2; x <= best.x + 2; x++) {
+        const s = this.looks(frame, x, y);
+        if (s > best.s) best = { s, x, y };
       }
     }
-    return best;
+    this.box = { ...this.box, x: best.x - this.box.w / 2, y: best.y - this.box.h / 2 };
+    this.vel = { x: 0, y: 0 };
+    this.misses = 0;
+    this.status = "tracking";
+    this.trail = [{ x: best.x, y: best.y, t: now }];
   }
-  score(x, y, t) {
-    const sy = nccAt(t.pY, this.Y, this.w, x, y, TRACK.PATCH);
-    if (!t.useC) return sy;
-    return (sy + 0.8 * nccAt(t.pC, this.C, this.w, x, y, TRACK.PATCH)) / 1.8;
-  }
-  patch(ch, cx, cy, r) {
-    const size = 2 * r + 1, out = new Float32Array(size * size);
-    for (let dy = -r, k = 0; dy <= r; dy++) {
-      const row = (cy + dy) * this.w;
-      for (let dx = -r; dx <= r; dx++) out[k++] = ch[row + cx + dx];
-    }
-    return out;
-  }
-  // 배경 기준점: 도구에서 떨어진, 무늬가 있는 지점 몇 개를 골라 카메라 이동을 잼
-  pickAnchors() {
-    const r = 6, list = [];
-    for (let gy = 1; gy <= 5; gy++) {
-      for (let gx = 1; gx <= 4; gx++) {
-        const x = Math.round((gx / 5) * this.w), y = Math.round((gy / 6) * this.h);
-        if (Math.hypot(x - this.pos.x, y - this.pos.y) < TRACK.PATCH * 4) continue;
-        const p = this.patch(this.Y, x, y, r);
-        if (spread(p) >= 6) list.push({ x, y, p: prep(p) });
+  // 헤드 영역 안 격자점들을 광학 흐름으로 추적 → 도구의 이동량과 크기 변화
+  trackBox(prev, cur, bg) {
+    const b = this.box, n = TRACK.GRID, pts = [];
+    for (let j = 0; j < n; j++) {
+      for (let i = 0; i < n; i++) {
+        const x = b.x + b.w * (0.1 + (0.8 * i) / (n - 1)), y = b.y + b.h * (0.1 + (0.8 * j) / (n - 1));
+        const f = lkTrack(prev.levels, cur.levels, x, y, this.vel.x, this.vel.y);
+        if (!f) continue;
+        const back = lkTrack(cur.levels, prev.levels, x + f.dx, y + f.dy, -f.dx, -f.dy);
+        if (!back) continue;
+        const fb = Math.hypot(f.dx + back.dx, f.dy + back.dy);
+        if (fb <= TRACK.FB_MAX) pts.push({ x, y, dx: f.dx, dy: f.dy, fb });
       }
     }
-    this.anchors = list;
-    this.anchorAge = 0;
-  }
-  cameraShift() {
-    const r = 6, R = 6, moves = [];
-    for (const a of this.anchors) {
-      if (Math.hypot(a.x - this.pos.x, a.y - this.pos.y) < TRACK.PATCH * 3) continue; // 도구가 지나가는 기준점 제외
-      let best = { dx: 0, dy: 0, s: -1 };
-      for (let dy = -R; dy <= R; dy++) {
-        for (let dx = -R; dx <= R; dx++) {
-          const x = a.x + dx, y = a.y + dy;
-          if (x < r || y < r || x >= this.w - r || y >= this.h - r) continue;
-          const s = nccAt(a.p, this.Y, this.w, x, y, r);
-          if (s > best.s) best = { dx, dy, s };
-        }
+    if (pts.length < TRACK.MIN_POINTS) return null;
+    // 되돌림 오차가 작은 절반만 사용
+    const fbMed = median(pts.map((p) => p.fb));
+    let good = pts.filter((p) => p.fb <= Math.max(fbMed, 0.3));
+    // 배경(카메라)과 다르게 움직이는 점이 충분하면 그 점들만 → 영역 안에 섞인 바닥 점은 제외
+    const moving = good.filter((p) => Math.hypot(p.dx - bg.dx, p.dy - bg.dy) > TRACK.MOVE_PX);
+    if (moving.length >= Math.max(4, good.length * 0.3)) good = moving;
+    const dx = median(good.map((p) => p.dx)), dy = median(good.map((p) => p.dy));
+    // 점 사이 거리의 변화 = 헤드가 멀어지거나 가까워진 정도
+    const ratios = [];
+    for (let i = 0; i < good.length; i++) {
+      for (let j = i + 1; j < good.length && ratios.length < 60; j += 3) {
+        const a = good[i], c = good[j];
+        const d0 = Math.hypot(a.x - c.x, a.y - c.y);
+        if (d0 > 4) ratios.push(Math.hypot(a.x + a.dx - c.x - c.dx, a.y + a.dy - c.y - c.dy) / d0);
       }
-      if (best.s > 0.8) moves.push(best);
     }
-    if (++this.anchorAge > 45 || moves.length < 3) this.pickAnchors(); // 약 3초마다 또는 기준점이 부족하면 새로 고름
-    if (moves.length < 3) return { x: 0, y: 0 };
-    const mid = (v) => v.sort((p, q) => p - q)[Math.floor(v.length / 2)];
-    const shift = { x: mid(moves.map((m) => m.dx)), y: mid(moves.map((m) => m.dy)) };
-    for (const a of this.anchors) { a.x += shift.x; a.y += shift.y; }
-    return shift;
+    const scale = ratios.length ? clamp(median(ratios), 0.93, 1.07) : 1;
+    return { dx, dy, scale };
+  }
+  // 헤드 영역 밖의 배경 점들로 카메라 자체의 움직임(손떨림·휴대폰 이동)을 잼
+  background(prev, cur) {
+    const b = this.box, pad = Math.max(b.w, b.h) * 0.4, moves = [];
+    for (let j = 1; j <= 10; j++) {
+      for (let i = 1; i <= 8; i++) {
+        const x = (i / 9) * this.w, y = (j / 11) * this.h;
+        if (x > b.x - pad && x < b.x + b.w + pad && y > b.y - pad && y < b.y + b.h + pad) continue;
+        const f = lkTrack(prev.levels, cur.levels, x, y, this.bgVel?.x || 0, this.bgVel?.y || 0, TRACK.BG_TEXTURE);
+        if (!f) continue;
+        const back = lkTrack(cur.levels, prev.levels, x + f.dx, y + f.dy, -f.dx, -f.dy, TRACK.BG_TEXTURE);
+        if (back && Math.hypot(f.dx + back.dx, f.dy + back.dy) <= 1.5) moves.push(f);
+      }
+    }
+    if (moves.length < 4) { this.bgVel = { x: 0, y: 0 }; return { dx: 0, dy: 0, ok: false }; }
+    this.bgVel = { x: median(moves.map((m) => m.dx)), y: median(moves.map((m) => m.dy)) };
+    return { dx: this.bgVel.x, dy: this.bgVel.y, ok: true };
+  }
+  // (cx, cy)에 헤드 크기의 영역을 놓았을 때 처음 지정한 헤드 모양과의 일치도
+  looks(frame, cx, cy) {
+    const b = this.box;
+    if (cx - b.w / 2 < 0 || cy - b.h / 2 < 0 || cx + b.w / 2 > this.w - 1 || cy + b.h / 2 > this.h - 1) return 0;
+    const s = sampleBox(frame, cx, cy, b.w, b.h);
+    const y = ncc(this.model.Y, s.Y);
+    return this.useC ? (y + 0.8 * ncc(this.model.C, s.C)) / 1.8 : y;
+  }
+  // 헤드가 회전·원근으로 조금씩 달라지는 것을 반영하되, 처음 모양과 너무 달라지면 처음 모양으로 되돌림
+  refreshModel(frame, cx, cy) {
+    const s = sampleBox(frame, cx, cy, this.box.w, this.box.h), m = this.model;
+    for (let i = 0; i < m.Y.length; i++) { m.Y[i] += (s.Y[i] - m.Y[i]) * 0.08; m.C[i] += (s.C[i] - m.C[i]) * 0.08; }
+    if (ncc(m.Y, this.original.Y) < 0.5) this.model = { Y: this.original.Y.slice(), C: this.original.C.slice() };
   }
   // 위아래 왕복 판정: 위로 MIN_TRAVEL 이상 → 다시 아래로 MIN_TRAVEL 이상 = 1회
   step(p) {
@@ -1436,7 +1429,104 @@ class CleaningTracker {
     return partial || ms >= TRACK.MIN_STROKE_MS;
   }
 }
-// 두 패치의 정규화 상관계수(-1~1): 밝기·대비가 달라도 모양이 같으면 1에 가까움
+
+/* 분석용 프레임: 밝기 피라미드(+기울기) 3단계와 색 차이(R−B) */
+function buildFrame(rgba, w, h) {
+  const n = w * h, Y = new Float32Array(n), C = new Float32Array(n);
+  let sum = 0;
+  for (let i = 0, j = 0; j < n; i += 4, j++) {
+    Y[j] = 0.299 * rgba[i] + 0.587 * rgba[i + 1] + 0.114 * rgba[i + 2];
+    C[j] = rgba[i] - rgba[i + 2];
+    sum += Y[j];
+  }
+  const levels = [withGradient(Y, w, h)];
+  for (let l = 1; l < TRACK.LEVELS; l++) {
+    const p = levels[l - 1], lw = p.w >> 1, lh = p.h >> 1, d = new Float32Array(lw * lh);
+    for (let y = 0; y < lh; y++) {
+      for (let x = 0; x < lw; x++) {
+        const i = 2 * y * p.w + 2 * x;
+        d[y * lw + x] = (p.d[i] + p.d[i + 1] + p.d[i + p.w] + p.d[i + p.w + 1]) / 4;
+      }
+    }
+    levels.push(withGradient(d, lw, lh));
+  }
+  return { levels, Y, C, w, h, mean: sum / n };
+}
+function withGradient(d, w, h) {
+  const gx = new Float32Array(w * h), gy = new Float32Array(w * h);
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const i = y * w + x;
+      gx[i] = (d[i + 1] - d[i - 1]) / 2;
+      gy[i] = (d[i + w] - d[i - w]) / 2;
+    }
+  }
+  return { d, gx, gy, w, h };
+}
+function bilinear(d, w, x, y) {
+  const x0 = x | 0, y0 = y | 0, ax = x - x0, ay = y - y0, i = y0 * w + x0;
+  return d[i] * (1 - ax) * (1 - ay) + d[i + 1] * ax * (1 - ay) + d[i + w] * (1 - ax) * ay + d[i + w + 1] * ax * ay;
+}
+// 피라미드 Lucas-Kanade 광학 흐름: 점 (x, y)가 다음 프레임에서 얼마나 움직였는지. 무늬가 없거나 실패하면 null
+const LK_I = new Float32Array(81), LK_X = new Float32Array(81), LK_Y = new Float32Array(81);
+function lkTrack(P0, P1, x, y, guessX, guessY, minTexture = TRACK.MIN_TEXTURE) {
+  const R = TRACK.WIN, L = P0.length;
+  let gx = guessX / 2 ** (L - 1), gy = guessY / 2 ** (L - 1);
+  for (let l = L - 1; l >= 0; l--) {
+    const A = P0[l], B = P1[l], s = 2 ** l, px = x / s, py = y / s;
+    if (px < R + 1 || py < R + 1 || px > A.w - R - 2 || py > A.h - R - 2) return null;
+    let sxx = 0, sxy = 0, syy = 0, k = 0;
+    for (let dy = -R; dy <= R; dy++) {
+      for (let dx = -R; dx <= R; dx++, k++) {
+        LK_I[k] = bilinear(A.d, A.w, px + dx, py + dy);
+        const ix = (LK_X[k] = bilinear(A.gx, A.w, px + dx, py + dy));
+        const iy = (LK_Y[k] = bilinear(A.gy, A.w, px + dx, py + dy));
+        sxx += ix * ix; sxy += ix * iy; syy += iy * iy;
+      }
+    }
+    const det = sxx * syy - sxy * sxy;
+    const minEig = (sxx + syy - Math.sqrt((sxx - syy) ** 2 + 4 * sxy * sxy)) / 2 / k;
+    if (minEig < minTexture || det <= 0) return null; // 무늬가 없어 움직임을 알 수 없는 점
+    let vx = 0, vy = 0;
+    for (let it = 0; it < 10; it++) {
+      const qx = px + gx + vx, qy = py + gy + vy;
+      if (qx < R + 1 || qy < R + 1 || qx > B.w - R - 2 || qy > B.h - R - 2) return null;
+      let bx = 0, by = 0;
+      k = 0;
+      for (let dy = -R; dy <= R; dy++) {
+        for (let dx = -R; dx <= R; dx++, k++) {
+          const diff = LK_I[k] - bilinear(B.d, B.w, qx + dx, qy + dy);
+          bx += diff * LK_X[k];
+          by += diff * LK_Y[k];
+        }
+      }
+      const ex = (syy * bx - sxy * by) / det, ey = (sxx * by - sxy * bx) / det;
+      vx += ex;
+      vy += ey;
+      if (ex * ex + ey * ey < 0.001) break;
+    }
+    if (l > 0) { gx = 2 * (gx + vx); gy = 2 * (gy + vy); } else { gx += vx; gy += vy; }
+  }
+  return { dx: gx, dy: gy };
+}
+// 영역을 24×16 크기로 다시 뽑아 모양 비교에 사용 (밝기, 색 차이)
+function sampleBox(frame, cx, cy, bw, bh) {
+  const W = 24, H = 16, Y = new Float32Array(W * H), C = new Float32Array(W * H);
+  for (let j = 0, k = 0; j < H; j++) {
+    const y = clamp(cy - bh / 2 + ((j + 0.5) * bh) / H, 0, frame.h - 1.01);
+    for (let i = 0; i < W; i++, k++) {
+      const x = clamp(cx - bw / 2 + ((i + 0.5) * bw) / W, 0, frame.w - 1.01);
+      Y[k] = bilinear(frame.Y, frame.w, x, y);
+      C[k] = bilinear(frame.C, frame.w, x, y);
+    }
+  }
+  return { Y, C };
+}
+const median = (list) => {
+  const v = [...list].sort((a, b) => a - b);
+  return v[Math.floor(v.length / 2)];
+};
+// 두 배열의 정규화 상관계수(-1~1): 밝기·대비가 달라도 모양이 같으면 1에 가까움
 function ncc(a, b) {
   const n = a.length;
   let sa = 0, sb = 0;
@@ -1451,32 +1541,7 @@ function ncc(a, b) {
   }
   return da > 1e-6 && db > 1e-6 ? num / Math.sqrt(da * db) : 0;
 }
-// 비교를 빠르게 하려고 패치를 평균 0으로 맞춰 두고, 영상 위 (x, y) 위치와 바로 비교 (메모리 할당 없음)
-function prep(p) {
-  let m = 0;
-  for (const v of p) m += v;
-  m /= p.length;
-  const c = new Float32Array(p.length);
-  let norm = 0;
-  for (let i = 0; i < p.length; i++) { c[i] = p[i] - m; norm += c[i] * c[i]; }
-  return { c, norm };
-}
-function nccAt(t, ch, w, cx, cy, r) {
-  const n = t.c.length;
-  let s = 0, s2 = 0, num = 0;
-  for (let dy = -r, k = 0; dy <= r; dy++) {
-    const row = (cy + dy) * w + cx;
-    for (let dx = -r; dx <= r; dx++, k++) {
-      const v = ch[row + dx];
-      s += v;
-      s2 += v * v;
-      num += t.c[k] * v;
-    }
-  }
-  const varSum = s2 - (s * s) / n;
-  return t.norm > 1e-6 && varSum > 1e-6 ? num / Math.sqrt(t.norm * varSum) : 0;
-}
-// 패치의 표준편차 — 무늬(질감)가 얼마나 있는지
+// 무늬(질감)가 얼마나 있는지 — 표준편차
 function spread(p) {
   let s = 0, s2 = 0;
   for (const v of p) { s += v; s2 += v * v; }
@@ -1486,19 +1551,19 @@ function spread(p) {
 /* 트래킹 끝 */
 
 const TRACK_TEXT = {
-  needtarget: ["밀대·스퀴지 헤드를 터치해 주세요", "rec"],
-  flat: ["무늬가 없는 곳이에요 · 도구 헤드를 터치해 주세요", "warn"],
+  needtarget: ["밀대 헤드를 드래그해 네모로 감싸 주세요", "rec"],
+  flat: ["무늬가 너무 적어요 · 헤드 전체를 감싸 주세요", "warn"],
   tracking: ["청소 도구를 따라가는 중", "good"],
   recognized: ["청소 동작 인식됨 · 계속 기록 중", "good"],
   shake: ["카메라가 흔들려요 · 잠시 멈춤", "warn"],
   searching: ["도구를 찾는 중 · 횟수 측정 멈춤", "warn"],
-  lost: ["도구를 놓쳤어요 · 헤드를 다시 터치해 주세요", "warn"],
+  lost: ["도구를 놓쳤어요 · 헤드를 다시 감싸 주세요", "warn"],
   dark: ["화면이 너무 어두워요", "warn"],
   nosignal: ["카메라 영상을 받을 수 없어요", "warn"],
   finishing: ["청소 후 사진 준비 중", "rec"],
 };
 // 화면에 보이는 카메라(object-fit: cover)와 실제 영상 사이의 좌표 변환 — 매번 현재 크기로 계산
-// (주소창이 숨거나 영상 해상도가 바뀌어도 터치 위치와 추적점이 어긋나지 않도록)
+// (주소창이 숨거나 영상 해상도가 바뀌어도 지정 영역과 추적 표시가 어긋나지 않도록)
 function coverMap(video, frame) {
   const fw = frame.clientWidth, fh = frame.clientHeight;
   const vw = video.videoWidth || 1, vh = video.videoHeight || 1;
@@ -1509,14 +1574,54 @@ function coverMap(video, frame) {
     toScreen: (nx, ny) => ({ x: ox + nx * dw, y: oy + ny * dh }),
   };
 }
-// p5.js 오버레이: 초록색 추적점 하나와 짧은 이동 경로만 그리고, 시간·횟수·상태를 갱신합니다.
+// 카메라 화면에서 드래그로 헤드를 감싸거나(네모), 한 번 터치하면 그 자리에 기본 크기 네모로 지정
+function bindToolSelect(video, frame, el, tracker, sel) {
+  let start = null;
+  const local = (e) => { const r = frame.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+  frame.addEventListener("pointerdown", (e) => {
+    if (app.run?.finishing) return;
+    start = local(e);
+    sel.box = null;
+    try { frame.setPointerCapture(e.pointerId); } catch { /* 무시 */ }
+  });
+  frame.addEventListener("pointermove", (e) => {
+    if (!start) return;
+    const p = local(e);
+    sel.box = { x0: start.x, y0: start.y, x1: p.x, y1: p.y };
+  });
+  const finish = (e) => {
+    if (!start) return;
+    const p = local(e);
+    let x0 = Math.min(start.x, p.x), y0 = Math.min(start.y, p.y), x1 = Math.max(start.x, p.x), y1 = Math.max(start.y, p.y);
+    if (x1 - x0 < 18 || y1 - y0 < 12) {
+      // 드래그가 아니라 터치: 기본 크기 네모
+      const bw = frame.clientWidth * TRACK.TAP_BOX[0], bh = frame.clientWidth * TRACK.TAP_BOX[1];
+      [x0, y0, x1, y1] = [p.x - bw / 2, p.y - bh / 2, p.x + bw / 2, p.y + bh / 2];
+      const ring = document.createElement("span");
+      ring.className = "tap-ring";
+      ring.style.left = `${p.x}px`;
+      ring.style.top = `${p.y}px`;
+      frame.append(ring);
+      setTimeout(() => ring.remove(), 520);
+    }
+    start = null;
+    sel.box = null;
+    const map = coverMap(video, frame), a = map.toVideo(x0, y0), b = map.toVideo(x1, y1);
+    tracker.select({ x: a.nx, y: a.ny, w: b.nx - a.nx, h: b.ny - a.ny });
+    $("#t-hint", el).textContent = "청소 도구를 지정했어요. 위로 올렸다가 내리면 1회 · 언제든 다시 감싸서 바꿀 수 있어요.";
+  };
+  frame.addEventListener("pointerup", finish);
+  frame.addEventListener("pointercancel", () => { start = null; sel.box = null; });
+}
+// p5.js 오버레이: 추적 중인 헤드 영역(얇은 선)과 그 중심의 초록 점, 짧은 이동 경로만 그리고 시간·횟수·상태를 갱신
 function startTracker(video, frame, el) {
   if (!app.run || app.tracker) return;
   const work = document.createElement("canvas");
   const ctx = work.getContext("2d", { willReadFrequently: true });
   const tracker = new CleaningTracker();
-  tracker.screenToVideo = (sx, sy) => coverMap(video, frame).toVideo(sx, sy);
   app.tracker = tracker;
+  const sel = { box: null }; // 드래그 중인 선택 영역 (화면 좌표)
+  bindToolSelect(video, frame, el, tracker, sel);
   const ui = { time: $("#t-time", el), count: $("#t-count", el), pill: $("#track-pill", el), pillText: $("#track-pill span", el) };
   let lastAnalysis = 0, lastSec = -1, lastCount = 0, lastStatus = "";
   app.p5 = new p5((p) => {
@@ -1541,31 +1646,44 @@ function startTracker(video, frame, el) {
           tracker.process(ctx.getImageData(0, 0, w, h).data, w, h, now);
         } else tracker.status = "nosignal";
       }
-      // 추적점 + 짧은 경로 (도구를 찾았을 때만 초록색)
       p.clear();
       const map = coverMap(video, frame);
-      const toScreen = (q) => map.toScreen(q.x / tracker.w, q.y / tracker.h);
-      const live = tracker.status === "tracking" || tracker.status === "shake";
-      if (tracker.pos && live) {
-        const t = tracker.trail;
+      const toScreen = (x, y) => map.toScreen(x / tracker.w, y / tracker.h);
+      if (sel.box) {
+        // 드래그 중인 선택 네모
+        const b = sel.box;
         p.noFill();
-        p.strokeWeight(2);
-        for (let i = 1; i < t.length; i++) {
-          const a = toScreen(t[i - 1]), b = toScreen(t[i]);
-          p.stroke(116, 224, 148, 200 * (1 - (now - t[i].t) / TRACK.TRAIL_MS));
-          p.line(a.x, a.y, b.x, b.y);
-        }
-        const c = toScreen(tracker.pos);
         p.stroke(255);
         p.strokeWeight(2);
-        p.fill(77, 160, 103);
-        p.circle(c.x, c.y, 16);
-      } else if (tracker.pos && tracker.status === "searching") {
-        const c = toScreen(tracker.pos);
+        p.drawingContext.setLineDash([6, 5]);
+        p.rect(Math.min(b.x0, b.x1), Math.min(b.y0, b.y1), Math.abs(b.x1 - b.x0), Math.abs(b.y1 - b.y0), 6);
+        p.drawingContext.setLineDash([]);
+      } else if (tracker.box && (tracker.status === "tracking" || tracker.status === "shake")) {
+        // 실제로 추적 중인 헤드 영역과 중심점 (도구를 확인한 프레임에서만 초록색)
+        const b = tracker.box, a = toScreen(b.x, b.y), z = toScreen(b.x + b.w, b.y + b.h), t = tracker.trail;
         p.noFill();
-        p.stroke(255, 255, 255, 160);
+        p.stroke(116, 224, 148, 170);
+        p.strokeWeight(1.5);
+        p.rect(a.x, a.y, z.x - a.x, z.y - a.y, 8);
         p.strokeWeight(2);
-        p.circle(c.x, c.y, 22);
+        for (let i = 1; i < t.length; i++) {
+          const u = toScreen(t[i - 1].x, t[i - 1].y), v = toScreen(t[i].x, t[i].y);
+          p.stroke(116, 224, 148, 200 * (1 - (now - t[i].t) / TRACK.TRAIL_MS));
+          p.line(u.x, u.y, v.x, v.y);
+        }
+        const c = toScreen(b.x + b.w / 2, b.y + b.h / 2);
+        p.stroke(255);
+        p.fill(77, 160, 103);
+        p.circle(c.x, c.y, 14);
+      } else if (tracker.box && tracker.status === "searching") {
+        // 찾는 중: 마지막 위치에 회색 점선만 (초록색 표시 없음)
+        const b = tracker.box, a = toScreen(b.x, b.y), z = toScreen(b.x + b.w, b.y + b.h);
+        p.noFill();
+        p.stroke(255, 255, 255, 150);
+        p.strokeWeight(1.5);
+        p.drawingContext.setLineDash([4, 4]);
+        p.rect(a.x, a.y, z.x - a.x, z.y - a.y, 8);
+        p.drawingContext.setLineDash([]);
       }
       // 숫자는 바뀔 때만 DOM 갱신 (카메라 성능 보호)
       const sec = Math.floor(((run.endMono ?? now) - run.startMono) / 1000);
