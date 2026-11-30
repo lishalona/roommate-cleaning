@@ -196,10 +196,33 @@
     .lead b { font-weight: 600; color: var(--ink); }
     .section-label { margin: 30px 0 14px; font-size: 15px; font-weight: 600; }
     .caption { font-size: 13px; line-height: 1.5; color: var(--muted); }
-    .store-note { display: flex; align-items: center; justify-content: center; gap: 6px; margin-top: 22px; font-size: 12.5px; color: var(--muted); text-align: center; }
-    .foot .store-note { margin-top: 12px; }
-    .store-note i { width: 6px; height: 6px; border-radius: 50%; background: var(--faint); flex: none; }
-    .store-note.on i { background: var(--green); }
+    /* 저장 상태 표시: 연결 완료(초록) · 연결 중(주황, 깜빡임) · 실패(빨강) · 이 기기에만(회색) */
+    .store-note {
+      display: flex; align-items: center; justify-content: center; gap: 6px; width: 100%; margin-top: 22px; padding: 6px 0;
+      border: 0; background: none; font-size: 12.5px; line-height: 1.45; color: var(--muted); text-align: center; cursor: pointer;
+    }
+    .store-note b { font-weight: 600; color: var(--ink-2); }
+    .foot .store-note { margin-top: 6px; }
+    .store-note i { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); flex: none; }
+    .store-note.is-online i, .store-note.is-join i { background: var(--green); }
+    .store-note.is-online b { color: var(--green-ink); }
+    .store-note.is-connecting i { background: #E3A23B; animation: blink 1s ease-in-out infinite; }
+    .store-note.is-error i { background: var(--rec); }
+    .store-note.is-error b { color: var(--rec); }
+    @keyframes blink { 50% { opacity: .3; } }
+    .conn-state { display: flex; align-items: center; gap: 10px; margin-top: 20px; font-size: 18px; font-weight: 700; letter-spacing: -.02em; }
+    .conn-state i { width: 10px; height: 10px; border-radius: 50%; background: var(--faint); flex: none; }
+    .conn-state.is-online i, .conn-state.is-join i { background: var(--green); }
+    .conn-state.is-connecting i { background: #E3A23B; animation: blink 1s ease-in-out infinite; }
+    .conn-state.is-error { color: var(--rec); }
+    .conn-state.is-error i { background: var(--rec); }
+    .kv { margin-top: 14px; }
+    .kv div { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--line); font-size: 14px; }
+    .kv dt { color: var(--muted); }
+    .kv dd { color: var(--ink); font-weight: 500; overflow-wrap: anywhere; }
+    .notice.warn { background: #FDEEEE; color: #8E2B2E; }
+    .notice.warn b { font-weight: 700; }
+    .notice .pre { display: block; margin-top: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
     .test-chip { align-self: center; margin-bottom: 14px; padding: 6px 12px; border-radius: 999px; background: #FFF4E5; color: #9A5B13; font-size: 12.5px; font-weight: 600; }
 
     /* =====================================================
