@@ -236,3 +236,51 @@ drop function if exists public.leave_household();
 drop function if exists public.register_device(text);
 drop function if exists public.attach_member(uuid, text);
 drop function if exists public.my_display_name(uuid);
+
+-- ── 구역별 기록 보내기 (v6 추가) ──
+-- 끝난 demo 기록 1건만 공유 상태로 바꿉니다. 기록을 새로 만들지 않으므로 여러 번 보내도 중복되지 않습니다.
+create or replace function public.share_cleaning(p_id uuid)
+returns boolean language plpgsql volatile security definer set search_path = public as $$
+begin
+  update public.cleanings
+  set shared = true, shared_at = coalesce(shared_at, now())
+  where id = p_id and space = 'demo' and ended_at is not null;
+  if not found then raise exception '보낼 수 있는 청소 기록을 찾지 못했습니다.'; end if;
+  return true;
+end;
+$$;
+revoke all on function public.share_cleaning(uuid) from public;
+grant execute on function public.share_cleaning(uuid) to anon, authenticated;
+
+-- ── 청소 기록 삭제 (v7 추가) ──
+-- 기록 id 하나를 받아, 그 기록과 같은 날·같은 사람·같은 구역의 demo 기록만 지웁니다(공유한 기록 포함).
+-- 오늘(한국 시간) 기록만 지울 수 있어 이전 날짜 기록은 공개 키로 지워지지 않고, 한 번에 한 구역만 지워집니다.
+create or replace function public.delete_cleaning(p_id uuid)
+returns integer language plpgsql volatile security definer set search_path = public as $$
+declare
+  target public.cleanings%rowtype;
+  removed integer;
+begin
+  select * into target from public.cleanings where id = p_id and space = 'demo';
+  if not found then raise exception '삭제할 청소 기록을 찾지 못했습니다.'; end if;
+  if target.cleaning_day <> (now() at time zone 'Asia/Seoul')::date then raise exception '오늘의 청소 기록만 삭제할 수 있습니다.'; end if;
+  delete from public.cleanings
+  where space = 'demo' and cleaner_name = target.cleaner_name and zone_id = target.zone_id and cleaning_day = target.cleaning_day;
+  get diagnostics removed = row_count;
+  return removed;
+end;
+$$;
+revoke all on function public.delete_cleaning(uuid) from public;
+grant execute on function public.delete_cleaning(uuid) to anon, authenticated;
+
+-- 삭제하는 기록의 청소 전·후 사진: 오늘의 demo 기록에 연결된 사진만 지울 수 있습니다 (목표 사진·이전 날짜 사진 제외)
+drop policy if exists "today's demo photos can be removed" on storage.objects;
+create policy "today's demo photos can be removed" on storage.objects for delete to anon, authenticated
+using (
+  bucket_id = 'cleaning-photos'
+  and exists (
+    select 1 from public.cleanings c
+    where c.space = 'demo' and c.cleaning_day = (now() at time zone 'Asia/Seoul')::date
+      and name in ('demo/' || c.id::text || '/before.jpg', 'demo/' || c.id::text || '/after.jpg')
+  )
+);

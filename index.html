@@ -139,6 +139,7 @@
     }
     .icon-btn svg { width: 24px; height: 24px; }
     .icon-btn.is-pressed { background: var(--surface); }
+    .icon-btn.small svg { width: 22px; height: 22px; color: var(--ink-2); }
     .user-chip {
       display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 8px 0 6px;
       border: 0; border-radius: 999px; background: transparent; font-size: 15px; font-weight: 600;
@@ -163,7 +164,6 @@
     .foot-note.sent { display: flex; align-items: center; justify-content: center; gap: 6px; color: var(--green-ink); font-size: 15px; }
     .foot-note.sent svg { width: 18px; height: 18px; }
     .foot-caption { margin-top: 10px; text-align: center; font-size: 12.5px; line-height: 1.5; color: var(--muted); }
-    .foot-caption.top { margin: 0 0 10px; }
     .btn {
       display: flex; align-items: center; justify-content: center; gap: 8px;
       width: 100%; height: 56px; padding: 0 20px;
@@ -175,7 +175,10 @@
     .btn.soft { background: var(--surface); color: var(--ink); }
     .btn.soft.is-pressed { background: var(--surface-2); }
     .btn.sent { background: var(--green-tint); color: var(--green-ink); }
+    .btn.danger { background: var(--rec); }
+    .btn.danger.is-pressed { background: #CF3A3F; }
     .btn svg { width: 20px; height: 20px; }
+    .stack { display: grid; gap: 10px; }
     .btn-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2.3fr); gap: 10px; }
     .link {
       display: inline-flex; align-items: center; gap: 4px; padding: 10px 0; border: 0; background: none;
@@ -196,7 +199,7 @@
     .lead b { font-weight: 600; color: var(--ink); }
     .section-label { margin: 30px 0 14px; font-size: 15px; font-weight: 600; }
     .caption { font-size: 13px; line-height: 1.5; color: var(--muted); }
-    /* 저장 상태 표시: 연결 완료(초록) · 연결 중(주황, 깜빡임) · 실패(빨강) · 이 기기에만(회색) */
+    /* 저장 상태 표시: 연결 완료(초록) · 연결 중(주황, 깜빡임) · 실패(빨강) */
     .store-note {
       display: flex; align-items: center; justify-content: center; gap: 6px; width: 100%; margin-top: 22px; padding: 6px 0;
       border: 0; background: none; font-size: 12.5px; line-height: 1.45; color: var(--muted); text-align: center; cursor: pointer;
@@ -204,26 +207,14 @@
     .store-note b { font-weight: 600; color: var(--ink-2); }
     .foot .store-note { margin-top: 6px; }
     .store-note i { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); flex: none; }
-    .store-note.is-online i, .store-note.is-join i { background: var(--green); }
+    .store-note.is-online i { background: var(--green); }
     .store-note.is-online b { color: var(--green-ink); }
     .store-note.is-connecting i { background: #E3A23B; animation: blink 1s ease-in-out infinite; }
     .store-note.is-error i { background: var(--rec); }
     .store-note.is-error b { color: var(--rec); }
     @keyframes blink { 50% { opacity: .3; } }
-    .conn-state { display: flex; align-items: center; gap: 10px; margin-top: 20px; font-size: 18px; font-weight: 700; letter-spacing: -.02em; }
-    .conn-state i { width: 10px; height: 10px; border-radius: 50%; background: var(--faint); flex: none; }
-    .conn-state.is-online i, .conn-state.is-join i { background: var(--green); }
-    .conn-state.is-connecting i { background: #E3A23B; animation: blink 1s ease-in-out infinite; }
-    .conn-state.is-error { color: var(--rec); }
-    .conn-state.is-error i { background: var(--rec); }
-    .kv { margin-top: 14px; }
-    .kv div { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--line); font-size: 14px; }
-    .kv dt { color: var(--muted); }
-    .kv dd { color: var(--ink); font-weight: 500; overflow-wrap: anywhere; }
     .notice.warn { background: #FDEEEE; color: #8E2B2E; }
     .notice.warn b { font-weight: 700; }
-    .notice .pre { display: block; margin-top: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
-    .test-chip { align-self: center; margin-bottom: 14px; padding: 6px 12px; border-radius: 999px; background: #FFF4E5; color: #9A5B13; font-size: 12.5px; font-weight: 600; }
 
     /* =====================================================
        5. 사용자 / 도구 선택 (레퍼런스 첫 화면 구조)
@@ -297,6 +288,7 @@
     .zone.wait .zone-photo img { filter: saturate(.6); }
     .zone-check { position: absolute; top: 10px; right: 10px; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; background: var(--green); color: #fff; }
     .zone-check svg { width: 18px; height: 18px; }
+    .zone.done:not(.shared) .zone-check { background: #fff; color: var(--green-ink); box-shadow: inset 0 0 0 1.5px var(--green-line); }
     .zone-check.pop { animation: pop .5s var(--ease-out) .25s both; }
     @keyframes pop { from { transform: scale(0); } 60% { transform: scale(1.15); } }
     .zone-text { display: flex; flex-direction: column; gap: 2px; padding: 0 2px; }
@@ -382,7 +374,7 @@
     .goal-row { display: flex; align-items: center; gap: 12px; margin-top: 14px; }
     .goal-row.zone-ctx { margin-top: 28px; padding-top: 18px; border-top: 1px solid var(--line); }
     .goal-row.zone-ctx img { width: 64px; height: 64px; border-radius: 12px; }
-    .cam .countdown.show ~ .ghost-toggle, .cam.counting .ghost-toggle { opacity: 0; pointer-events: none; }
+    .cam.counting .ghost-toggle { opacity: 0; pointer-events: none; }
     .goal-row img { width: 44px; height: 44px; border-radius: 10px; object-fit: cover; flex: none; }
     .goal-row div { flex: 1; min-width: 0; }
     .goal-row p:first-child { font-size: 14px; font-weight: 600; }
@@ -506,12 +498,11 @@
     @keyframes calOutNext { to { transform: translateX(-40%); opacity: 0; } }
     @keyframes calOutPrev { to { transform: translateX(40%); opacity: 0; } }
     .day { position: relative; display: flex; flex-direction: column; align-items: center; min-width: 0; padding: 4px 0 0; border: 0; background: none; }
-    .day-num { position: relative; z-index: 1; display: grid; place-items: center; width: 38px; height: 38px; border-radius: 50%; font-size: 16px; font-weight: 500; transition: color .25s ease; }
+    .day-num { position: relative; z-index: 1; display: grid; place-items: center; width: 38px; height: 38px; border-radius: 50%; font-size: 16px; font-weight: 500; transition: color .25s ease, transform .15s ease; }
     .day.out .day-num { color: var(--faint); }
     .day.today .day-num { color: var(--green-ink); font-weight: 700; box-shadow: inset 0 0 0 1.5px var(--green-line); }
     .day.sel .day-num { color: #fff; font-weight: 700; box-shadow: none; }
     .day.is-pressed .day-num { transform: scale(.9); }
-    .day-num { transition: color .25s ease, transform .15s ease; }
     .day-marks { display: flex; gap: 3px; height: 6px; margin-top: 2px; }
     .day.past .mk.planned { opacity: .45; }
     .day.out .day-marks { opacity: .4; }
@@ -532,10 +523,17 @@
     .empty { display: flex; align-items: center; gap: 16px; padding: 18px 0 6px; }
     .empty-title { font-size: 15px; font-weight: 600; }
 
-    /* 공유 공간 연결 */
-    .field { width: 100%; height: 54px; margin-top: 8px; padding: 0 16px; border: 1.5px solid var(--line); border-radius: 12px; background: #fff; font-size: 16px; transition: border-color .2s ease; }
-    .field:focus { outline: none; border-color: var(--green); }
-    .stack { display: grid; gap: 10px; }
+    /* 확인 팝업 (기록 삭제) */
+    .dialog {
+      position: absolute; inset: 0; z-index: 40; display: grid; place-items: center; padding: 24px;
+      background: rgba(16, 19, 17, .38); animation: fadeIn .18s ease both;
+    }
+    .dialog.out { animation: fadeOut .18s ease both; }
+    .dialog-box { width: 100%; max-width: 340px; padding: 22px 20px 18px; border-radius: 16px; background: #fff; animation: popIn .22s var(--ease-out) both; }
+    .dialog-title { font-size: 18px; font-weight: 700; letter-spacing: -.02em; }
+    .dialog-text { margin-top: 8px; font-size: 14.5px; line-height: 1.55; color: var(--ink-2); }
+    .dialog-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 20px; }
+    .dialog-actions .btn { height: 50px; font-size: 16px; }
 
     /* 토스트 */
     .toast {
