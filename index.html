@@ -4,10 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#ffffff">
-  <meta name="description" content="룸메이트와 청소 기록을 나누는 모바일 청소 기록 앱">
-  <title>머리카락을 치우자!</title>
+  <meta name="description" content="ROOMAKE — 룸메이트가 함께 생활하는 공간을 만들어 가는 청소 기록 앱">
+  <title>ROOMAKE</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='24' fill='%234DA067'/%3E%3Cg fill='none' stroke='%23fff' stroke-width='8'%3E%3Ccircle cx='38' cy='50' r='21'/%3E%3Ccircle cx='62' cy='50' r='21'/%3E%3C/g%3E%3C/svg%3E">
   <!-- 한글 타이포그래피용 웹폰트 (설치 없이 CDN 한 줄). 연결이 없으면 시스템 글꼴로 표시됩니다. -->
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
+  <!-- ROOMAKE 워드마크 글꼴 (R·M·A·K·E 글자만 받음) -->
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Outfit:wght@700&display=swap&text=RMAKE">
   <style>
     /* =====================================================
        1. 디자인 토큰
@@ -222,7 +225,11 @@
     .page-welcome .body { justify-content: center; padding-top: calc(var(--safe-t) + 28px); }
     .hello { text-align: center; }
     .hello .date { font-size: 14px; font-weight: 500; color: var(--muted); }
-    .hello h1 { margin-top: 8px; font-size: 28px; line-height: 1.3; font-weight: 800; letter-spacing: -.035em; }
+    .hello h1 { margin-top: 10px; font-size: 38px; line-height: 1.2; }
+    /* ROOMAKE 워드마크: 부드러운 기하학 서체 + 가운데 겹친 두 고리(OO). 고리 높이 = 대문자 높이 */
+    .wordmark { display: inline-flex; align-items: baseline; font-family: "Outfit", "Pretendard Variable", Pretendard, sans-serif; font-weight: 700; letter-spacing: -.01em; line-height: 1; color: var(--ink); white-space: nowrap; }
+    .wm-oo { width: 1.07em; height: .714em; margin: 0 .04em 0 .08em; overflow: visible; }
+    .wordmark.small { font-size: 19px; }
     .hello .today { margin-top: 10px; font-size: 16px; font-weight: 500; color: var(--green-ink); }
     .hello .today b { font-weight: 700; }
     .who { margin-top: clamp(28px, 6vh, 52px); }
@@ -548,7 +555,9 @@
 
     @media (max-width: 359px) {
       :root { --g: 16px; }
-      .hello h1 { font-size: 25px; }
+      .hello h1 { font-size: 34px; }
+      .wordmark.small { font-size: 15px; }
+      .bar .user-chip svg { display: none; } /* 가장 좁은 화면: 상단 로고와 겹치지 않도록 화살표만 숨김 */
       .display { font-size: 24px; }
       .title { font-size: 20px; }
       .stat-value { font-size: 26px; }
@@ -559,7 +568,7 @@
     }
     @media (min-height: 760px) {
       .page-welcome .choice-art { --ar: 1.16; --iwf: 1.28; }
-      .hello h1 { font-size: 30px; }
+      .hello h1 { font-size: 42px; }
       .who { margin-top: 52px; }
     }
     @media (max-height: 700px) {

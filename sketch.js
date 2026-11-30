@@ -1,6 +1,6 @@
 "use strict";
 /* =========================================================
-   머리카락을 치우자! — 룸메이트 청소 기록 웹앱
+   ROOMAKE — 룸메이트가 함께 생활하는 공간을 만들어 가는 청소 기록 웹앱
    index.html(마크업·CSS) + sketch.js(로직) 두 파일로 동작합니다.
 
    목차
@@ -176,6 +176,18 @@ const TOOL_ART = {
   </g>
   <path class="m" d="M96 104 q4 6 0 9 q-4 -3 0 -9z"/><path class="m" d="M106 96 q3 4.5 0 6.8 q-3 -2.3 0 -6.8z"/></svg>`,
 };
+
+/* ROOMAKE 워드마크 — 가운데 'OO'는 겹쳐진 두 고리: 두 룸메이트와, 겹친 부분(연한 초록)은 함께 쓰는 공간 */
+let wordmarkId = 0;
+function wordmark(size = "") {
+  const id = `wm-${++wordmarkId}`;
+  return `<span class="wordmark ${size}" role="img" aria-label="ROOMAKE"><span aria-hidden="true">R</span><svg class="wm-oo" viewBox="0 0 150 100" aria-hidden="true">
+    <clipPath id="${id}"><circle cx="50" cy="50" r="43"/></clipPath>
+    <circle cx="100" cy="50" r="43" fill="var(--green-tint)" clip-path="url(#${id})"/>
+    <circle cx="50" cy="50" r="43" fill="none" stroke="currentColor" stroke-width="14"/>
+    <circle cx="100" cy="50" r="43" fill="none" stroke="var(--green)" stroke-width="14"/>
+  </svg><span aria-hidden="true">MAKE</span></span>`;
+}
 
 const stage = $("#stage");
 const toastEl = $("#toast");
@@ -712,7 +724,7 @@ PAGES.welcome = () => {
     html: `
       <header class="hello rise" style="--i:0">
         <p class="date">${longDate(today)}</p>
-        <h1>머리카락을 치우자!</h1>
+        <h1>${wordmark()}</h1>
         <p class="today">${owner ? `오늘은 <b>${PEOPLE[owner]}님</b>이 청소하는 날이에요!` : "오늘은 청소 일정이 없는 날이에요!"}</p>
       </header>
       <section class="who rise" style="--i:1">
@@ -749,7 +761,7 @@ async function enterAs(user, button) {
 PAGES.home = () => {
   if (!app.user) { setTimeout(() => go("welcome", {}, null)); return null; }
   const s = todayState();
-  const base = { bar: bar({ start: userChip(), end: calBtn() }), back: () => COMMON.switch() };
+  const base = { bar: bar({ start: userChip(), center: wordmark("small"), end: calBtn() }), back: () => COMMON.switch() };
   if (!s.owner) return { ...base, ...homeFree(s) };
   return { ...base, ...(s.isCleaner ? homeCleaner(s) : homeViewer(s)) };
 };
