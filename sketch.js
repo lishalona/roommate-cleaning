@@ -23,23 +23,25 @@ const GOAL_TABLE = "goal_photos";
 const SPACE = "demo"; // 사진 경로도 demo/ 로 시작
 const POLL_MS = 15000; // 기록을 기다리는 화면에서 서버의 새 기록을 확인하는 간격
 
-/* 트래킹 민감도 — 카메라 트래킹은 이곳 숫자만 바꾸면 됩니다. (거리 값은 화면 크기 대비 비율 0~1)
-   · 더 둔감하게(오인식 줄이기): MIN_TRAVEL ↑, PIXEL_DIFF ↑, MIN_MOTION ↑
-   · 더 민감하게(작은 동작도 세기): MIN_TRAVEL ↓, PIXEL_DIFF ↓ */
+/* 트래킹 설정 — 카메라 트래킹은 이곳 숫자만 바꾸면 됩니다. (px는 분석 이미지 기준)
+   · 도구를 자주 놓치면: MATCH_OK ↓, SEARCH ↑   · 다른 물체로 옮겨 가면: MATCH_OK ↑
+   · 작은 동작도 세려면: MIN_TRAVEL ↓            · 떨림까지 세면: MIN_TRAVEL ↑ */
 const TRACK = {
-  ANALYSIS_WIDTH: 80, // 분석용으로 줄인 카메라 이미지 너비(px). 클수록 정밀하지만 느려짐
+  ANALYSIS_SIZE: 240, // 분석용으로 줄인 카메라 이미지의 긴 변(px). 영상 전체를 비율 그대로 줄여 분석
   ANALYSIS_MS: 66, // 분석 간격(ms) — 약 15fps
-  SEARCH_RADIUS: 0.22, // 추적점 주변에서만 움직임을 찾는 범위(화면 너비 대비). 바깥의 사람·사물은 무시
-  PIXEL_DIFF: 24, // 이전 프레임과 밝기 차이가 이 값(0~255) 이상인 픽셀만 '움직임'으로 봄
-  MIN_MOTION: 0.02, // 탐색 범위 안 픽셀 중 이 비율 이상이 움직여야 도구가 움직인 것으로 봄 (미세한 떨림 무시)
-  OCCLUDE_LIMIT: 0.15, // 화면 전체의 이 비율 이상이 바뀌면서 도구 주변도 대부분 바뀌면 사람이 가린 것으로 보고 잠시 멈춤
-  GLOBAL_LIMIT: 0.3, // 화면 전체의 이 비율 이상이 바뀌면 카메라 흔들림·조명 변화로 보고 잠시 멈춤
-  FOLLOW: 0.7, // 추적점이 움직임 중심을 따라가는 정도(0~1). 클수록 빠르게 따라감
-  MIN_TRAVEL: 0.12, // 위 또는 아래로 최소 이만큼(화면 높이 대비) 움직여야 유효한 이동
-  VERTICAL_RATIO: 1.3, // 세로 이동이 가로 이동의 이 배수 이상일 때만 위아래 이동으로 인정 (좌우 이동 제외)
+  PATCH: 9, // 터치한 곳에서 기억하는 도구 모양의 반지름(px) → 19×19
+  SEARCH: 22, // 한 프레임 사이에 도구를 찾는 범위(px)
+  MATCH_OK: 0.6, // 기억한 도구 모양과의 일치도(0~1)가 이 이상이어야 '도구를 찾음'
+  MATCH_REACQUIRE: 0.7, // 놓친 뒤 다시 찾을 때는 더 엄격하게
+  LOST_FRAMES: 5, // 일치하는 곳을 이만큼 연속으로 못 찾으면 '놓침' (약 0.3초)
+  REACQUIRE_MS: 2000, // 놓친 뒤 이 시간 동안은 마지막 위치 주변에서 다시 찾아봄 → 그 뒤엔 다시 터치 안내
+  UPDATE_SCORE: 0.85, // 일치도가 이 이상일 때만 도구 모양을 조금씩 갱신(멀어지며 작아지는 변화 반영)
+  UPDATE_RATE: 0.1,
+  SHAKE_PX: 4, // 배경이 한 프레임에 이 이상 움직이면 카메라 흔들림 → 그 순간은 세지 않음
+  MIN_TRAVEL: 0.06, // 위 또는 아래로 최소 이만큼(분석 이미지 높이 대비) 움직여야 유효한 이동
+  VERTICAL_RATIO: 1.2, // 세로 이동이 가로 이동의 이 배수 이상일 때만 위아래 이동으로 인정 (좌우 이동 제외)
   MIN_STROKE_MS: 150, // 한 번의 위/아래 이동이 이보다 빠르면 튐으로 보고 무시
   MAX_STROKE_MS: 3000, // 한 번의 위/아래 이동이 이보다 오래 걸리면 무효
-  LOST_MS: 1500, // 이 시간 동안 도구 움직임이 없으면 '놓침' → 진행 중이던 왕복은 버림
   ACTIVE_MS: 3000, // 마지막 1회 이후 이 시간까지를 '청소 중'으로 보고 반복 동작 시간에 더함
   RECOGNIZE_MS: 10000, // 반복 동작이 누적 10초 이상이면 '청소 동작 인식됨'
   TRAIL_MS: 500, // 화면에 그리는 이동 경로 길이(ms)
@@ -1018,7 +1020,7 @@ PAGES.camera = () => {
         <div><p class="stat-label">청소 시간</p><p class="stat-value num" id="t-time">00:00</p></div>
         <div><p class="stat-label">청소 횟수</p><p class="stat-value num"><span id="t-count">0</span><small>회</small></p></div>
       </div>
-      <p class="live-hint" id="t-hint">화면에서 청소 도구를 한 번 터치하면 그 도구만 따라가요 · 위로 올렸다가 내리면 1회</p>`,
+      <p class="live-hint" id="t-hint">화면에서 밀대·스퀴지의 헤드 부분을 한 번 터치하면 그 도구를 따라가요 · 위로 올렸다가 내리면 1회</p>`,
     foot: `<div class="btn-row"><button class="btn soft tap" data-act="cancel">취소</button><button class="btn tap" data-act="finish">청소 끝내기</button></div>`,
     back: () => toast("청소를 끝내거나 취소한 뒤 이동할 수 있어요."),
     mount: (el) => {
@@ -1032,16 +1034,17 @@ PAGES.camera = () => {
         });
     },
     actions: {
-      // 청소 도구 지정: 터치한 위치부터 추적
+      // 청소 도구 지정: 터치한 화면 위치를 실제 카메라 영상 좌표로 바꿔 그 모양을 추적
       target: (t, event, el) => {
         if (!app.tracker || app.run?.finishing) return;
         const r = t.getBoundingClientRect();
-        const x = (event.clientX - r.left) / r.width, y = (event.clientY - r.top) / r.height;
-        app.tracker.setTarget(x, y);
+        const sx = event.clientX - r.left, sy = event.clientY - r.top;
+        const { nx, ny } = app.tracker.screenToVideo(sx, sy);
+        app.tracker.pick(nx, ny);
         const ring = document.createElement("span");
         ring.className = "tap-ring";
-        ring.style.left = `${x * 100}%`;
-        ring.style.top = `${y * 100}%`;
+        ring.style.left = `${sx}px`;
+        ring.style.top = `${sy}px`;
         t.append(ring);
         setTimeout(() => ring.remove(), 520);
         $("#t-hint", el).textContent = "청소 도구를 지정했어요. 위로 올렸다가 내리면 1회로 세요.";
@@ -1189,100 +1192,206 @@ async function compressImage(file) {
   return new Promise((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("사진을 변환하지 못했어요."))), "image/jpeg", 0.82));
 }
 
-/* 청소 도구 트래커
-   1) 이전 프레임과 비교해 바뀐 픽셀을 찾되, 화면 전체 밝기 변화는 빼서 조명 변화를 보정
-   2) 화면 전체가 크게 바뀌면(흔들림·조명) 그 순간은 건너뜀
-   3) 추적점 주변(SEARCH_RADIUS)에서 바뀐 픽셀의 중심으로 추적점을 옮김 → 하나의 도구만 따라감
-   4) 추적점의 세로 위치로 '위로 이동 → 아래로 이동'을 확인하면 1회 (좌우 이동·작은 떨림은 무시)
-   5) 도구를 놓치면 진행 중이던 왕복을 버리고, 다시 찾으면 처음부터 셈 → 임의로 숫자를 만들지 않음 */
+/* 청소 도구 트래커 — 터치한 도구 헤드의 '모양'을 기억했다가 매 프레임 그 모양을 다시 찾습니다.
+   1) 터치한 위치의 작은 이미지(밝기 + 색 차이)를 도구 모양으로 저장
+   2) 다음 프레임에서 직전 위치 주변(SEARCH)만 훑어 가장 비슷한 곳(정규화 상관계수)을 찾음
+      → 서랍·침대·바닥처럼 모양이 다른 곳으로 옮겨 가지 않고, 밝기가 바뀌어도 비교값이 유지됨
+   3) 배경의 몇 지점을 함께 추적해 카메라 자체의 움직임을 빼고, 크게 흔들린 순간은 세지 않음
+   4) 일치하는 곳을 못 찾으면 '놓침' → 횟수 측정을 멈추고 진행 중이던 왕복은 버림, 다시 터치 안내
+   5) 배경 기준 도구의 세로 위치로 '위로 이동 → 아래로 이동'을 확인하면 1회
+   좌표는 모두 '분석 이미지(카메라 영상 전체를 줄인 것)'의 px 기준입니다. 화면 좌표와는 startTracker에서 변환합니다. */
 class CleaningTracker {
-  constructor(width, height) {
-    this.w = width;
-    this.h = height;
-    this.prev = null;
-    this.target = { x: 0.5, y: 0.55 }; // 화면 비율 좌표 (아래로 갈수록 y 증가)
-    this.status = "warmup";
+  constructor() {
+    this.w = 0;
+    this.h = 0;
+    this.status = "needtarget";
     this.count = 0;
     this.activeMs = 0;
-    this.lastMotionAt = 0;
     this.lastCountAt = -Infinity;
     this.lastAt = 0;
+    this.template = null;
+    this.pos = null; // 도구 위치 {x, y}
     this.trail = [];
+    this.pendingPick = null;
     this.resetStroke();
   }
-  // 사용자가 화면에서 청소 도구를 터치하면 그 위치부터 다시 추적
-  setTarget(x, y) {
-    this.target = { x, y };
-    this.trail = [];
-    this.status = "searching";
-    this.resetStroke();
+  // 터치한 위치(카메라 영상 비율 좌표 0~1)를 다음 프레임에서 도구로 지정
+  pick(nx, ny) {
+    this.pendingPick = { nx, ny };
   }
-  // 진행 중이던 왕복 정보를 버림 (놓쳤을 때 · 다시 지정했을 때)
   resetStroke() {
     this.dir = 0; // 0: 아직 모름, -1: 위로 이동 중, 1: 아래로 이동 중
     this.pivot = null; // 마지막으로 방향이 바뀐 지점 {x, y, t}
     this.extreme = null; // 현재 방향에서 가장 멀리 간 지점 {x, y, t}
   }
-  lose(status, now) {
-    this.status = status;
-    this.resetStroke();
-    this.lastMotionAt = now - TRACK.LOST_MS;
-  }
-  process(gray, now) {
-    const { w, h } = this;
+  process(rgba, w, h, now) {
     const dt = this.lastAt ? Math.min(250, now - this.lastAt) : 0;
     this.lastAt = now;
     if (now - this.lastCountAt < TRACK.ACTIVE_MS) this.activeMs += dt;
-    const prev = this.prev;
-    this.prev = gray;
-    if (!prev) return;
-
-    // ① 전체 밝기 변화(자동 노출·조명)를 빼고 비교
-    let sumNow = 0, sumPrev = 0;
-    for (let i = 0; i < gray.length; i++) { sumNow += gray[i]; sumPrev += prev[i]; }
-    if (sumNow / gray.length < 14) return this.lose("dark", now);
-    const shift = (sumNow - sumPrev) / gray.length;
-
-    // ② 화면 전체 변화 비율 + ③ 추적점 주변 움직임 중심
-    const cx = this.target.x * w, cy = this.target.y * h;
-    const r2 = (TRACK.SEARCH_RADIUS * w) ** 2;
-    let changed = 0, inside = 0, area = 0, sx = 0, sy = 0;
-    for (let y = 0; y < h; y++) {
-      for (let x = 0; x < w; x++) {
-        const i = y * w + x;
-        const moved = Math.abs(gray[i] - prev[i] - shift) > TRACK.PIXEL_DIFF;
-        if (moved) changed++;
-        if ((x - cx) ** 2 + (y - cy) ** 2 <= r2) {
-          area++;
-          if (moved) { inside++; sx += x; sy += y; }
-        }
-      }
+    if (w !== this.w || h !== this.h) {
+      // 영상 크기가 바뀌면 좌표가 달라지므로 다시 지정
+      this.w = w;
+      this.h = h;
+      if (this.template) { this.template = null; this.pos = null; this.status = "needtarget"; }
     }
-    const changedShare = changed / gray.length;
-    if (changedShare > TRACK.GLOBAL_LIMIT) return this.lose("shake", now);
-    const share = area ? inside / area : 0;
-    if (share > 0.6 && changedShare > TRACK.OCCLUDE_LIMIT) return this.lose("occluded", now);
-    if (share < TRACK.MIN_MOTION) {
-      // 움직임 없음: 잠깐이면 기다리고, 오래되면 놓친 것으로 처리
-      if (this.status === "tracking" && now - this.lastMotionAt > TRACK.LOST_MS) this.lose("lost", now);
-      else if (this.status === "warmup") this.status = "searching";
+    // 밝기(Y)와 색 차이(R−B) 두 채널 — 회색 밀대와 나무 바닥처럼 밝기가 비슷해도 색으로 구분
+    const n = w * h;
+    const Y = new Float32Array(n), C = new Float32Array(n);
+    let sum = 0;
+    for (let i = 0, j = 0; j < n; i += 4, j++) {
+      Y[j] = 0.299 * rgba[i] + 0.587 * rgba[i + 1] + 0.114 * rgba[i + 2];
+      C[j] = rgba[i] - rgba[i + 2];
+      sum += Y[j];
+    }
+    this.Y = Y;
+    this.C = C;
+    if (sum / n < 14) { if (this.template) this.status = "dark"; return; }
+    if (this.status === "dark") this.status = "tracking";
+    if (this.pendingPick) { this.start(this.pendingPick); this.pendingPick = null; return; }
+    if (!this.template || this.status === "lost" || this.status === "needtarget" || this.status === "flat") return;
+
+    const shift = this.cameraShift(); // 이번 프레임의 카메라 이동(px)
+    const shaking = Math.hypot(shift.x, shift.y) > TRACK.SHAKE_PX;
+    this.cam.x += shift.x;
+    this.cam.y += shift.y;
+    if (this.misses >= TRACK.LOST_FRAMES) {
+      // 놓친 뒤: 마지막 위치 주변을 넓게, 더 엄격한 기준으로 다시 찾기 → 시간이 지나면 다시 터치 안내
+      if (now - this.lostAt > TRACK.REACQUIRE_MS) { this.status = "lost"; return; }
+      const m = this.match(this.pos.x + shift.x, this.pos.y + shift.y, TRACK.SEARCH * 2);
+      if (m.score >= TRACK.MATCH_REACQUIRE) this.found(m, shaking, now);
       return;
     }
-
-    // 도구가 움직임 → 추적점을 움직임 중심 쪽으로 이동
-    if (this.status !== "tracking") this.resetStroke(); // 다시 찾았을 때는 처음부터
-    this.status = "tracking";
-    this.lastMotionAt = now;
-    this.target.x = clamp(this.target.x + (sx / inside / w - this.target.x) * TRACK.FOLLOW, 0, 1);
-    this.target.y = clamp(this.target.y + (sy / inside / h - this.target.y) * TRACK.FOLLOW, 0, 1);
-    this.trail.push({ x: this.target.x, y: this.target.y, t: now });
-    while (this.trail.length && now - this.trail[0].t > TRACK.TRAIL_MS) this.trail.shift();
-    this.step({ x: this.target.x, y: this.target.y, t: now });
+    const m = this.match(this.pos.x + this.vel.x + shift.x, this.pos.y + this.vel.y + shift.y, TRACK.SEARCH);
+    if (m.score >= TRACK.MATCH_OK) { this.found(m, shaking, now); return; }
+    // 이번 프레임에 도구를 못 찾음 → 바로 '찾는 중'으로 표시하고 횟수 측정은 멈춤
+    this.status = "searching";
+    if (++this.misses >= TRACK.LOST_FRAMES) {
+      this.lostAt = now;
+      this.trail = [];
+      this.resetStroke(); // 진행 중이던 왕복은 버림 (다시 찾으면 처음부터)
+    }
   }
-  // ④ 위아래 왕복 판정: 위로 MIN_TRAVEL 이상 → 다시 아래로 MIN_TRAVEL 이상 = 1회
+  // 터치한 곳의 모양을 도구로 저장
+  start({ nx, ny }) {
+    const r = TRACK.PATCH;
+    const x = Math.round(clamp(nx * this.w, r, this.w - 1 - r));
+    const y = Math.round(clamp(ny * this.h, r, this.h - 1 - r));
+    const ty = this.patch(this.Y, x, y, r), tc = this.patch(this.C, x, y, r);
+    const sy = spread(ty), sc = spread(tc);
+    if (sy < 4 && sc < 3) { this.status = "flat"; this.template = null; this.pos = null; return; } // 무늬 없는 바닥 등
+    this.template = { Y: ty, C: tc, useC: sc >= 3 };
+    this.prepTemplate();
+    this.original = { Y: ty.slice(), C: tc.slice(), useC: sc >= 3, pY: prep(ty), pC: prep(tc) }; // 처음 터치한 모양 (위치 기준)
+    this.pos = { x, y };
+    this.vel = { x: 0, y: 0 };
+    this.misses = 0;
+    this.cam = { x: 0, y: 0 };
+    this.trail = [{ x, y, t: this.lastAt }];
+    this.status = "tracking";
+    this.resetStroke();
+    this.pickAnchors();
+  }
+  found(m, shaking, now) {
+    // 갱신된 모양은 가로로 긴 헤드를 따라 조금씩 미끄러질 수 있어, 처음 터치한 모양으로 위치를 다시 맞춤
+    const o = this.match(m.x, m.y, 3, this.original);
+    if (o.score >= TRACK.MATCH_OK && o.score >= m.score - 0.1) m = { x: o.x, y: o.y, score: m.score };
+    this.vel = { x: (m.x - this.pos.x) * 0.5, y: (m.y - this.pos.y) * 0.5 };
+    this.pos = { x: m.x, y: m.y };
+    this.misses = 0;
+    this.status = shaking ? "shake" : "tracking";
+    if (m.score >= TRACK.UPDATE_SCORE) this.updateTemplate(m);
+    this.trail.push({ x: m.x, y: m.y, t: now });
+    while (this.trail.length && now - this.trail[0].t > TRACK.TRAIL_MS) this.trail.shift();
+    // 카메라 이동을 뺀 '배경 기준' 위치로 왕복 판정 (흔들린 순간은 건너뜀)
+    if (!shaking) this.step({ x: m.x - this.cam.x, y: m.y - this.cam.y, t: now });
+  }
+  // 도구 모양을 조금씩 갱신하되, 처음 터치한 모양과 너무 달라지면 처음 모양으로 되돌림
+  updateTemplate(m) {
+    const t = this.template, a = TRACK.UPDATE_RATE, r = TRACK.PATCH;
+    const py = this.patch(this.Y, m.x, m.y, r), pc = this.patch(this.C, m.x, m.y, r);
+    for (let i = 0; i < t.Y.length; i++) { t.Y[i] += (py[i] - t.Y[i]) * a; t.C[i] += (pc[i] - t.C[i]) * a; }
+    if (ncc(t.Y, this.original.Y) < 0.5) { t.Y = this.original.Y.slice(); t.C = this.original.C.slice(); }
+    this.prepTemplate();
+  }
+  prepTemplate() {
+    this.template.pY = prep(this.template.Y);
+    this.template.pC = prep(this.template.C);
+  }
+  // (cx, cy) 주변 radius 안에서 도구 모양과 가장 비슷한 위치 — 2px 간격으로 훑고 가장 좋은 곳 주변을 1px로 다듬음
+  match(cx, cy, radius, tpl = this.template) {
+    const r = TRACK.PATCH;
+    const x0 = Math.max(r, Math.round(cx - radius)), x1 = Math.min(this.w - 1 - r, Math.round(cx + radius));
+    const y0 = Math.max(r, Math.round(cy - radius)), y1 = Math.min(this.h - 1 - r, Math.round(cy + radius));
+    let best = { x: Math.round(cx), y: Math.round(cy), score: -1 };
+    for (let y = y0; y <= y1; y += 2) {
+      for (let x = x0; x <= x1; x += 2) {
+        const s = this.score(x, y, tpl);
+        if (s > best.score) best = { x, y, score: s };
+      }
+    }
+    const coarse = best;
+    for (let y = coarse.y - 1; y <= coarse.y + 1; y++) {
+      for (let x = coarse.x - 1; x <= coarse.x + 1; x++) {
+        if (x < x0 || x > x1 || y < y0 || y > y1) continue;
+        const s = this.score(x, y, tpl);
+        if (s > best.score) best = { x, y, score: s };
+      }
+    }
+    return best;
+  }
+  score(x, y, t) {
+    const sy = nccAt(t.pY, this.Y, this.w, x, y, TRACK.PATCH);
+    if (!t.useC) return sy;
+    return (sy + 0.8 * nccAt(t.pC, this.C, this.w, x, y, TRACK.PATCH)) / 1.8;
+  }
+  patch(ch, cx, cy, r) {
+    const size = 2 * r + 1, out = new Float32Array(size * size);
+    for (let dy = -r, k = 0; dy <= r; dy++) {
+      const row = (cy + dy) * this.w;
+      for (let dx = -r; dx <= r; dx++) out[k++] = ch[row + cx + dx];
+    }
+    return out;
+  }
+  // 배경 기준점: 도구에서 떨어진, 무늬가 있는 지점 몇 개를 골라 카메라 이동을 잼
+  pickAnchors() {
+    const r = 6, list = [];
+    for (let gy = 1; gy <= 5; gy++) {
+      for (let gx = 1; gx <= 4; gx++) {
+        const x = Math.round((gx / 5) * this.w), y = Math.round((gy / 6) * this.h);
+        if (Math.hypot(x - this.pos.x, y - this.pos.y) < TRACK.PATCH * 4) continue;
+        const p = this.patch(this.Y, x, y, r);
+        if (spread(p) >= 6) list.push({ x, y, p: prep(p) });
+      }
+    }
+    this.anchors = list;
+    this.anchorAge = 0;
+  }
+  cameraShift() {
+    const r = 6, R = 6, moves = [];
+    for (const a of this.anchors) {
+      if (Math.hypot(a.x - this.pos.x, a.y - this.pos.y) < TRACK.PATCH * 3) continue; // 도구가 지나가는 기준점 제외
+      let best = { dx: 0, dy: 0, s: -1 };
+      for (let dy = -R; dy <= R; dy++) {
+        for (let dx = -R; dx <= R; dx++) {
+          const x = a.x + dx, y = a.y + dy;
+          if (x < r || y < r || x >= this.w - r || y >= this.h - r) continue;
+          const s = nccAt(a.p, this.Y, this.w, x, y, r);
+          if (s > best.s) best = { dx, dy, s };
+        }
+      }
+      if (best.s > 0.8) moves.push(best);
+    }
+    if (++this.anchorAge > 45 || moves.length < 3) this.pickAnchors(); // 약 3초마다 또는 기준점이 부족하면 새로 고름
+    if (moves.length < 3) return { x: 0, y: 0 };
+    const mid = (v) => v.sort((p, q) => p - q)[Math.floor(v.length / 2)];
+    const shift = { x: mid(moves.map((m) => m.dx)), y: mid(moves.map((m) => m.dy)) };
+    for (const a of this.anchors) { a.x += shift.x; a.y += shift.y; }
+    return shift;
+  }
+  // 위아래 왕복 판정: 위로 MIN_TRAVEL 이상 → 다시 아래로 MIN_TRAVEL 이상 = 1회
   step(p) {
     if (!this.pivot) { this.pivot = p; this.extreme = p; return; }
-    const travel = TRACK.MIN_TRAVEL;
+    const travel = TRACK.MIN_TRAVEL * this.h;
     if (this.dir === 0) {
       if (this.pivot.y - p.y >= travel) { this.dir = -1; this.extreme = p; } // 위로 출발
       else if (p.y - this.pivot.y >= travel) { this.dir = 1; this.extreme = p; } // 아래로 출발 (세지 않음)
@@ -1301,8 +1410,7 @@ class CleaningTracker {
       this.dir = 1;
       return;
     }
-    // dir === 1: 내려가는 중
-    if (p.y > this.extreme.y) { this.extreme = p; return; }
+    if (p.y > this.extreme.y) { this.extreme = p; return; } // 내려가는 중
     if (this.extreme.y - p.y < travel) return;
     this.pivot = this.extreme; // 바닥에서 다시 올라가기 시작
     this.extreme = p;
@@ -1311,46 +1419,94 @@ class CleaningTracker {
   // 한 구간이 '세로 방향으로 충분히, 적당한 속도로' 움직였는지
   leg(a, b, partial = false) {
     const dy = Math.abs(b.y - a.y), dx = Math.abs(b.x - a.x), ms = b.t - a.t;
-    if (dy < TRACK.MIN_TRAVEL || dy < dx * TRACK.VERTICAL_RATIO) return false;
+    if (dy < TRACK.MIN_TRAVEL * this.h || dy < dx * TRACK.VERTICAL_RATIO) return false;
     if (ms > TRACK.MAX_STROKE_MS) return false;
     return partial || ms >= TRACK.MIN_STROKE_MS;
   }
 }
+// 두 패치의 정규화 상관계수(-1~1): 밝기·대비가 달라도 모양이 같으면 1에 가까움
+function ncc(a, b) {
+  const n = a.length;
+  let sa = 0, sb = 0;
+  for (let i = 0; i < n; i++) { sa += a[i]; sb += b[i]; }
+  const ma = sa / n, mb = sb / n;
+  let num = 0, da = 0, db = 0;
+  for (let i = 0; i < n; i++) {
+    const x = a[i] - ma, y = b[i] - mb;
+    num += x * y;
+    da += x * x;
+    db += y * y;
+  }
+  return da > 1e-6 && db > 1e-6 ? num / Math.sqrt(da * db) : 0;
+}
+// 비교를 빠르게 하려고 패치를 평균 0으로 맞춰 두고, 영상 위 (x, y) 위치와 바로 비교 (메모리 할당 없음)
+function prep(p) {
+  let m = 0;
+  for (const v of p) m += v;
+  m /= p.length;
+  const c = new Float32Array(p.length);
+  let norm = 0;
+  for (let i = 0; i < p.length; i++) { c[i] = p[i] - m; norm += c[i] * c[i]; }
+  return { c, norm };
+}
+function nccAt(t, ch, w, cx, cy, r) {
+  const n = t.c.length;
+  let s = 0, s2 = 0, num = 0;
+  for (let dy = -r, k = 0; dy <= r; dy++) {
+    const row = (cy + dy) * w + cx;
+    for (let dx = -r; dx <= r; dx++, k++) {
+      const v = ch[row + dx];
+      s += v;
+      s2 += v * v;
+      num += t.c[k] * v;
+    }
+  }
+  const varSum = s2 - (s * s) / n;
+  return t.norm > 1e-6 && varSum > 1e-6 ? num / Math.sqrt(t.norm * varSum) : 0;
+}
+// 패치의 표준편차 — 무늬(질감)가 얼마나 있는지
+function spread(p) {
+  let s = 0, s2 = 0;
+  for (const v of p) { s += v; s2 += v * v; }
+  const m = s / p.length;
+  return Math.sqrt(Math.max(0, s2 / p.length - m * m));
+}
 /* 트래킹 끝 */
 
 const TRACK_TEXT = {
-  warmup: ["카메라를 맞추는 중", "rec"],
-  searching: ["청소 도구를 터치하거나 움직여 주세요", "rec"],
+  needtarget: ["밀대·스퀴지 헤드를 터치해 주세요", "rec"],
+  flat: ["무늬가 없는 곳이에요 · 도구 헤드를 터치해 주세요", "warn"],
   tracking: ["청소 도구를 따라가는 중", "good"],
   recognized: ["청소 동작 인식됨 · 계속 기록 중", "good"],
-  lost: ["도구를 놓쳤어요 · 도구를 다시 터치해 주세요", "warn"],
-  occluded: ["화면이 가려졌어요 · 잠시 멈춤", "warn"],
-  shake: ["흔들림·조명 변화 · 잠시 멈춤", "warn"],
+  shake: ["카메라가 흔들려요 · 잠시 멈춤", "warn"],
+  searching: ["도구를 찾는 중 · 횟수 측정 멈춤", "warn"],
+  lost: ["도구를 놓쳤어요 · 헤드를 다시 터치해 주세요", "warn"],
   dark: ["화면이 너무 어두워요", "warn"],
   nosignal: ["카메라 영상을 받을 수 없어요", "warn"],
   finishing: ["청소 후 사진 준비 중", "rec"],
 };
+// 화면에 보이는 카메라(object-fit: cover)와 실제 영상 사이의 좌표 변환 — 매번 현재 크기로 계산
+// (주소창이 숨거나 영상 해상도가 바뀌어도 터치 위치와 추적점이 어긋나지 않도록)
+function coverMap(video, frame) {
+  const fw = frame.clientWidth, fh = frame.clientHeight;
+  const vw = video.videoWidth || 1, vh = video.videoHeight || 1;
+  const s = Math.max(fw / vw, fh / vh);
+  const dw = vw * s, dh = vh * s, ox = (fw - dw) / 2, oy = (fh - dh) / 2;
+  return {
+    toVideo: (sx, sy) => ({ nx: (sx - ox) / dw, ny: (sy - oy) / dh }),
+    toScreen: (nx, ny) => ({ x: ox + nx * dw, y: oy + ny * dh }),
+  };
+}
 // p5.js 오버레이: 초록색 추적점 하나와 짧은 이동 경로만 그리고, 시간·횟수·상태를 갱신합니다.
 function startTracker(video, frame, el) {
   if (!app.run || app.tracker) return;
-  const W = TRACK.ANALYSIS_WIDTH;
-  const H = Math.max(40, Math.round((W * frame.clientHeight) / Math.max(1, frame.clientWidth)));
   const work = document.createElement("canvas");
-  work.width = W;
-  work.height = H;
   const ctx = work.getContext("2d", { willReadFrequently: true });
-  const tracker = new CleaningTracker(W, H);
+  const tracker = new CleaningTracker();
+  tracker.screenToVideo = (sx, sy) => coverMap(video, frame).toVideo(sx, sy);
   app.tracker = tracker;
   const ui = { time: $("#t-time", el), count: $("#t-count", el), pill: $("#track-pill", el), pillText: $("#track-pill span", el) };
   let lastAnalysis = 0, lastSec = -1, lastCount = 0, lastStatus = "";
-  // 화면(object-fit: cover)과 같은 영역을 잘라 분석 → 터치 좌표와 추적 좌표가 일치
-  const crop = () => {
-    const vw = video.videoWidth, vh = video.videoHeight;
-    let sw = vw, sh = vh;
-    if (vw / vh > W / H) sw = (vh * W) / H;
-    else sh = (vw * H) / W;
-    return [(vw - sw) / 2, (vh - sh) / 2, sw, sh];
-  };
   app.p5 = new p5((p) => {
     p.setup = () => {
       p.pixelDensity(Math.min(2, window.devicePixelRatio || 1));
@@ -1363,30 +1519,42 @@ function startTracker(video, frame, el) {
       const now = performance.now();
       if (!run.finishing && now - lastAnalysis >= TRACK.ANALYSIS_MS) {
         lastAnalysis = now;
-        if (video.readyState >= 2 && video.videoWidth) {
-          ctx.drawImage(video, ...crop(), 0, 0, W, H);
-          const rgba = ctx.getImageData(0, 0, W, H).data;
-          const gray = new Uint8Array(W * H);
-          for (let i = 0, j = 0; j < gray.length; i += 4, j++) gray[j] = (rgba[i] * 77 + rgba[i + 1] * 150 + rgba[i + 2] * 29) >> 8;
-          tracker.process(gray, now);
+        const vw = video.videoWidth, vh = video.videoHeight;
+        if (video.readyState >= 2 && vw) {
+          // 영상 전체를 비율 그대로 줄여 분석 (화면에 잘려 보이는 부분은 coverMap으로 맞춤)
+          const k = TRACK.ANALYSIS_SIZE / Math.max(vw, vh);
+          const w = Math.round(vw * k), h = Math.round(vh * k);
+          if (work.width !== w || work.height !== h) { work.width = w; work.height = h; }
+          ctx.drawImage(video, 0, 0, w, h);
+          tracker.process(ctx.getImageData(0, 0, w, h).data, w, h, now);
         } else tracker.status = "nosignal";
       }
-      // 추적점 + 짧은 경로
+      // 추적점 + 짧은 경로 (도구를 찾았을 때만 초록색)
       p.clear();
-      if (tracker.status === "tracking") {
+      const map = coverMap(video, frame);
+      const toScreen = (q) => map.toScreen(q.x / tracker.w, q.y / tracker.h);
+      const live = tracker.status === "tracking" || tracker.status === "shake";
+      if (tracker.pos && live) {
         const t = tracker.trail;
         p.noFill();
         p.strokeWeight(2);
         for (let i = 1; i < t.length; i++) {
+          const a = toScreen(t[i - 1]), b = toScreen(t[i]);
           p.stroke(116, 224, 148, 200 * (1 - (now - t[i].t) / TRACK.TRAIL_MS));
-          p.line(t[i - 1].x * p.width, t[i - 1].y * p.height, t[i].x * p.width, t[i].y * p.height);
+          p.line(a.x, a.y, b.x, b.y);
         }
+        const c = toScreen(tracker.pos);
+        p.stroke(255);
+        p.strokeWeight(2);
+        p.fill(77, 160, 103);
+        p.circle(c.x, c.y, 16);
+      } else if (tracker.pos && tracker.status === "searching") {
+        const c = toScreen(tracker.pos);
+        p.noFill();
+        p.stroke(255, 255, 255, 160);
+        p.strokeWeight(2);
+        p.circle(c.x, c.y, 22);
       }
-      const good = tracker.status === "tracking";
-      p.stroke(255, 255, 255, good ? 230 : 150);
-      p.strokeWeight(2);
-      p.fill(good ? p.color(77, 160, 103) : p.color(255, 255, 255, 120));
-      p.circle(tracker.target.x * p.width, tracker.target.y * p.height, 16);
       // 숫자는 바뀔 때만 DOM 갱신 (카메라 성능 보호)
       const sec = Math.floor(((run.endMono ?? now) - run.startMono) / 1000);
       if (sec !== lastSec) { lastSec = sec; ui.time.textContent = fmtClock(sec); }
@@ -1401,7 +1569,7 @@ function startTracker(video, frame, el) {
         : tracker.status === "tracking" && tracker.activeMs >= TRACK.RECOGNIZE_MS ? "recognized" : tracker.status;
       if (status !== lastStatus) {
         lastStatus = status;
-        const [text, tone] = TRACK_TEXT[status] || TRACK_TEXT.searching;
+        const [text, tone] = TRACK_TEXT[status] || TRACK_TEXT.needtarget;
         ui.pillText.textContent = text;
         ui.pill.dataset.tone = tone;
       }
