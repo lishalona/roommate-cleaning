@@ -38,13 +38,13 @@ const TRACK = {
   MIN_POINTS: 5, // 믿을 만한 점이 이보다 적으면 '놓침'
   MOVE_PX: 0.6, // 배경과 이만큼 이상 다르게 움직인 점만 '도구의 움직임'으로 봄
   LOOK_OK: 0.45, // 처음 지정한 헤드 모양과의 일치도(0~1). 이보다 낮으면 다른 곳(바닥 등)으로 보고 놓침 처리
-  LOST_FRAMES: 3, // 연속으로 이만큼 실패하면 진행 중이던 왕복을 버림
+  KEEP_STROKE_MS: 1200, // 빠르게 밀 때 흐려져 잠깐 놓쳐도 이 시간 안에 다시 찾으면 진행 중이던 왕복을 이어서 셈
   REACQUIRE_MS: 2500, // 놓친 뒤 이 시간 동안 마지막 위치 주변에서 헤드 모양을 다시 찾음 → 그 뒤엔 다시 지정 안내
   REACQUIRE_OK: 0.62, // 다시 찾을 때의 모양 일치도 기준
   TAP_BOX: [0.28, 0.15], // 드래그 없이 한 번 터치했을 때 만드는 네모 크기(카메라 화면 너비 대비 가로·세로)
-  SHAKE_PX: 8, // 배경이 한 프레임에 이 이상 움직이면 카메라 흔들림 → 그 순간은 세지 않음
-  MIN_TRAVEL: 0.06, // 위 또는 아래로 최소 이만큼(분석 이미지 높이 대비) 움직여야 유효한 이동
-  VERTICAL_RATIO: 1.2, // 세로 이동이 가로 이동의 이 배수 이상일 때만 위아래 이동으로 인정 (좌우 이동 제외)
+  SHAKE_PX: 20, // 배경이 한 프레임에 이 이상 움직이는 아주 큰 흔들림만 그 순간을 세지 않음 (보통 손떨림은 보정해서 셈)
+  MIN_TRAVEL: 0.04, // 위 또는 아래로 최소 이만큼(분석 이미지 높이 대비) 움직여야 유효한 이동
+  VERTICAL_RATIO: 1, // 세로 이동이 가로 이동 이상일 때만 위아래 이동으로 인정 (촬영 각도로 비스듬한 왕복은 인정, 좌우 이동은 제외)
   MIN_STROKE_MS: 150, // 한 번의 위/아래 이동이 이보다 빠르면 튐으로 보고 무시
   MAX_STROKE_MS: 3000, // 한 번의 위/아래 이동이 이보다 오래 걸리면 무효
   ACTIVE_MS: 3000, // 마지막 1회 이후 이 시간까지를 '청소 중'으로 보고 반복 동작 시간에 더함
@@ -1265,7 +1265,6 @@ class CleaningTracker {
     if (look < TRACK.LOOK_OK) { this.fail(now); return; }
     if (look > 0.8) this.refreshModel(frame, c.x, c.y);
     this.vel = { x: move.dx, y: move.dy };
-    this.misses = 0;
     this.status = shaking ? "shake" : "tracking";
     this.trail.push({ x: c.x, y: c.y, t: now });
     while (this.trail.length && now - this.trail[0].t > TRACK.TRAIL_MS) this.trail.shift();
@@ -1289,7 +1288,6 @@ class CleaningTracker {
     this.useC = spread(model.C) >= 3;
     this.vel = { x: 0, y: 0 };
     this.cam = { x: 0, y: 0 };
-    this.misses = 0;
     this.trail = [{ x: c.x, y: c.y, t: now }];
     this.status = "tracking";
     this.resetStroke();
@@ -1299,34 +1297,39 @@ class CleaningTracker {
     if (this.status !== "searching" && this.status !== "dark") this.lostAt = now;
     this.status = status;
     this.trail = [];
-    if (++this.misses >= TRACK.LOST_FRAMES) this.resetStroke(); // 진행 중이던 왕복은 버림
   }
-  // 놓친 뒤: 마지막 위치 주변에서 헤드 모양을 다시 찾기 → 시간이 지나면 다시 지정 안내
+  // 놓친 뒤: 헤드 모양을 다시 찾기 — 놓친 시간이 길수록 더 넓게 찾음 → 시간이 지나면 다시 지정 안내
   reacquire(frame, bg, now) {
-    if (now - this.lostAt > TRACK.REACQUIRE_MS) { this.status = "lost"; this.resetStroke(); return; }
+    const gone = now - this.lostAt;
+    if (gone > TRACK.REACQUIRE_MS) { this.status = "lost"; this.resetStroke(); return; }
     const c0 = this.center();
     c0.x += bg.dx;
     c0.y += bg.dy;
-    const R = Math.max(this.box.w, this.box.h) * 1.3;
+    const R = Math.min(Math.max(this.box.w, this.box.h) * (1.3 + (3 * gone) / 1000), Math.max(this.w, this.h) * 0.5);
+    const stepPx = Math.max(3, R / 18);
     let best = { s: -1 };
-    for (let y = c0.y - R; y <= c0.y + R; y += 3) {
-      for (let x = c0.x - R; x <= c0.x + R; x += 3) {
+    for (let y = c0.y - R; y <= c0.y + R; y += stepPx) {
+      for (let x = c0.x - R; x <= c0.x + R; x += stepPx) {
         const s = this.looks(frame, x, y);
         if (s > best.s) best = { s, x, y };
       }
     }
-    if (best.s < TRACK.REACQUIRE_OK) return;
-    for (let y = best.y - 2; y <= best.y + 2; y++) {
-      for (let x = best.x - 2; x <= best.x + 2; x++) {
+    if (best.s < TRACK.REACQUIRE_OK - 0.1) return; // 넓게 훑을 때는 조금 느슨하게 후보를 고르고
+    const coarse = best, r = Math.ceil(stepPx);
+    for (let y = coarse.y - r; y <= coarse.y + r; y++) {
+      for (let x = coarse.x - r; x <= coarse.x + r; x++) {
         const s = this.looks(frame, x, y);
         if (s > best.s) best = { s, x, y };
       }
     }
+    if (best.s < TRACK.REACQUIRE_OK) return; // 정밀하게 맞춘 뒤 기준을 넘을 때만 같은 헤드로 인정
     this.box = { ...this.box, x: best.x - this.box.w / 2, y: best.y - this.box.h / 2 };
     this.vel = { x: 0, y: 0 };
-    this.misses = 0;
     this.status = "tracking";
     this.trail = [{ x: best.x, y: best.y, t: now }];
+    // 잠깐(흐림 등) 놓쳤다면 진행 중이던 왕복을 이어서, 오래 놓쳤다면 처음부터 셈
+    if (gone > TRACK.KEEP_STROKE_MS) this.resetStroke();
+    this.step({ x: best.x - this.cam.x, y: best.y - this.cam.y, t: now });
   }
   // 헤드 영역 안 격자점들을 광학 흐름으로 추적 → 도구의 이동량과 크기 변화
   trackBox(prev, cur, bg) {
