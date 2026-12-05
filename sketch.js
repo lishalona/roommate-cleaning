@@ -76,9 +76,9 @@ const PERSON = {
 };
 const ZONES = [
   { id: "drawer", name: "서랍 밑", photo: "assets/drawer.jpg?v=20261205b" },
-  { id: "door", name: "문 뒤", photo: "assets/door.jpg?v=20261205b" },
+  { id: "door", name: "문 뒤", photo: "assets/door.jpg?v=20261205c" },
   { id: "bathroom", name: "화장실", photo: "assets/bathroom.jpg" },
-  { id: "desk", name: "책상 위", photo: "assets/desk.jpg?v=20261205b" },
+  { id: "desk", name: "책상 위", photo: "assets/desk.jpg?v=20261205c" },
 ];
 const TOOLS = [
   { id: "밀대", hint: "바닥 먼지·머리카락", art: "mop" },
@@ -96,30 +96,32 @@ const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
-const esc = (value = "") =>
-  String(value).replace(
-    /[&<>"']/g,
-    (c) =>
-      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[
-        c
-      ],
-  );
-// 마지막으로 고른 사용자만 기억 (청소 기록은 서버에 저장)
+const ESC = {
+  "&": "&amp;",
+  "<": "&lt;",
+  ">": "&gt;",
+  '"': "&quot;",
+  "'": "&#39;",
+};
+const esc = (value = "") => String(value).replace(/[&<>"']/g, (c) => ESC[c]);
+// 실패해도 앱이 멈추면 안 되는 작업(저장소 접근·포인터 고정 등): 실패하면 fallback
+function attempt(fn, fallback) {
+  try {
+    return fn();
+  } catch {
+    return fallback;
+  }
+}
+// 버튼 묶음에서 on 하나만 눌린 상태로 (없으면 모두 해제)
+const pressOnly = (list, on) =>
+  list.forEach((b) => b.setAttribute("aria-pressed", String(b === on)));
+// 드래그하는 손가락이 요소 밖으로 나가도 계속 이벤트를 받도록 (지원하지 않으면 무시)
+const capturePointer = (el, e) =>
+  attempt(() => el.setPointerCapture(e.pointerId));
+// 마지막으로 고른 사용자만 기억 (청소 기록은 서버에 저장) · 사생활 보호 모드에서는 기억하지 않음
 const store = {
-  get(key) {
-    try {
-      return localStorage.getItem(key) || "";
-    } catch {
-      return "";
-    }
-  },
-  set(key, value) {
-    try {
-      localStorage.setItem(key, value);
-    } catch {
-      /* 사생활 보호 모드 */
-    }
-  },
+  get: (key) => attempt(() => localStorage.getItem(key), "") || "",
+  set: (key, value) => attempt(() => localStorage.setItem(key, value)),
 };
 
 // 날짜는 모두 한국 시간 기준 "YYYY-MM-DD" 문자열로 다룹니다.
@@ -335,23 +337,41 @@ const sortRecords = (list) =>
   list.sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt)));
 const visibleRecords = () =>
   app.records.filter((r) => r.endedAt && (r.user === app.user || r.shared));
-function latestByZone(records) {
-  const map = {};
+// 구역마다 가장 최근 기록 하나 → { byZone: 구역 id별 기록, latest: 그 목록, done: 기록이 있는 구역 수 }
+function zoneSummary(records) {
+  const byZone = {};
   for (const r of records)
-    if (!map[r.zoneId] || String(r.startedAt) > String(map[r.zoneId].startedAt))
-      map[r.zoneId] = r;
-  return map;
+    if (
+      !byZone[r.zoneId] ||
+      String(r.startedAt) > String(byZone[r.zoneId].startedAt)
+    )
+      byZone[r.zoneId] = r;
+  const latest = Object.values(byZone);
+  return { byZone, latest, done: latest.length };
+}
+const zoneRecords = (byZone) => ZONES.map((z) => byZone[z.id]).filter(Boolean); // 구역 순서대로
+const missingZones = (byZone) =>
+  ZONES.filter((z) => !byZone[z.id]).map((z) => z.name);
+// 여러 기록의 총 청소 시간과 처음 시작·마지막 종료 시각
+function timeSpan(recs) {
+  return {
+    total: recs.reduce((a, r) => a + (r.durationSec || 0), 0),
+    start: recs.map((r) => r.startedAt).sort()[0],
+    end: recs
+      .map((r) => r.endedAt)
+      .sort()
+      .pop(),
+  };
 }
 function dayInfo(key) {
   const records = visibleRecords().filter((r) => r.date === key);
-  const byZone = latestByZone(records);
-  const latest = Object.values(byZone);
+  const { byZone, latest, done } = zoneSummary(records);
   return {
     key,
     owner: ownerOn(key),
     records,
     byZone,
-    done: latest.length,
+    done,
     sharedCount: latest.filter((r) => r.shared).length,
   };
 }
@@ -366,9 +386,7 @@ function todayState() {
       r.user === owner &&
       (isCleaner || r.shared),
   );
-  const byZone = latestByZone(recs);
-  const latest = Object.values(byZone);
-  const done = latest.length;
+  const { byZone, latest, done } = zoneSummary(recs);
   const unshared = latest.filter((r) => !r.shared);
   return {
     today,
@@ -385,16 +403,15 @@ function todayState() {
     canClean: isCleaner && isOnline(),
   };
 }
-function previousRecord(record) {
-  return visibleRecords()
-    .filter(
+const previousRecord = (record) =>
+  sortRecords(
+    visibleRecords().filter(
       (r) =>
         r.zoneId === record.zoneId &&
         r.id !== record.id &&
         String(r.startedAt) < String(record.startedAt),
-    )
-    .sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt)))[0];
-}
+    ),
+  )[0];
 const photo = (r, kind) => r[`${kind}Url`] || r[`${kind}DataUrl`] || "";
 const goalFor = (zoneId) => app.goals[zoneId] || zoneById(zoneId)?.photo || "";
 
@@ -402,6 +419,16 @@ const goalFor = (zoneId) => app.goals[zoneId] || zoneById(zoneId)?.photo || "";
    연결 상태: connecting(연결 중) · online(연결 완료, 이때만 저장·공유) · error(실패 원인 안내)
    서버에 저장되지 않으면 성공한 것처럼 보이지 않습니다. */
 const isOnline = () => Boolean(app.cloud && app.conn.state === "online");
+function requireOnline() {
+  if (!isOnline()) throw new Error("공유 서버에 연결되어 있지 않아요.");
+}
+// Supabase 요청 결과에서 data를 꺼내고, 오류면 throw
+async function must(request) {
+  const { data, error } = await request;
+  if (error) throw error;
+  return data;
+}
+const rpc = (name, args) => must(app.cloud.rpc(name, args));
 function setConn(state, detail = "", hint = "") {
   app.conn = { state, detail, hint };
   if (state === "error") console.error("[공유 서버] 연결 실패:", detail, hint);
@@ -420,15 +447,16 @@ function configProblem() {
       `Project URL 형식이 올바르지 않아요: ${url}`,
       "https://프로젝트ID.supabase.co 형태로 넣어 주세요.",
     ];
-  let role = "";
-  try {
-    if (key.startsWith("eyJ"))
-      role = JSON.parse(
-        atob(key.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")),
-      ).role;
-  } catch {
-    /* 형식 확인은 서버가 */
-  }
+  // 옛 형식(JWT) 키의 역할 확인 — 읽지 못하면 형식 확인은 서버에 맡김
+  const role = key.startsWith("eyJ")
+    ? attempt(
+        () =>
+          JSON.parse(
+            atob(key.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")),
+          ).role,
+        "",
+      )
+    : "";
   if (/^sb_secret_/i.test(key) || role === "service_role")
     return [
       "비밀 키가 들어 있어요.",
@@ -552,10 +580,9 @@ async function connectOnce() {
 async function signedUrls(paths) {
   const list = [...new Set(paths.filter(Boolean))];
   if (!list.length) return {};
-  const { data, error } = await app.cloud.storage
-    .from(PHOTO_BUCKET)
-    .createSignedUrls(list, 3600);
-  if (error) throw error;
+  const data = await must(
+    app.cloud.storage.from(PHOTO_BUCKET).createSignedUrls(list, 3600),
+  );
   return Object.fromEntries(
     data.filter((d) => d.signedUrl).map((d) => [d.path, d.signedUrl]),
   );
@@ -581,32 +608,29 @@ const recordFromRow = (row, urls) => ({
   beforeUrl: urls[row.before_path] || "",
   afterUrl: urls[row.after_path] || "",
 });
-const signature = (rows, goals) =>
-  rows
-    .map((r) => `${r.id}:${r.shared ? 1 : 0}`)
-    .sort()
-    .join(",") +
-  "|" +
-  goals
-    .map((g) => `${g.zone_id}:${g.updated_at}`)
-    .sort()
-    .join(",");
+// 기록(id·공유 여부)과 목표 사진(갱신 시각)의 요약 — 달라졌을 때만 전체를 다시 불러옴
+const signature = (rows, goals) => {
+  const sorted = (list, key) => list.map(key).sort().join(",");
+  return (
+    sorted(rows, (r) => `${r.id}:${r.shared ? 1 : 0}`) +
+    "|" +
+    sorted(goals, (g) => `${g.zone_id}:${g.updated_at}`)
+  );
+};
 
 // 서버의 최신 기록 전체 + 재전송 대기 기록을 불러옵니다.
 async function refreshCloud() {
-  const [rowsResult, goalsResult, waiting] = await Promise.all([
-    app.cloud
-      .from(DB_TABLE)
-      .select("*")
-      .not("ended_at", "is", null)
-      .order("started_at", { ascending: false }),
-    app.cloud.from(GOAL_TABLE).select("zone_id,photo_path,updated_at"),
+  const [rows, goals, waiting] = await Promise.all([
+    must(
+      app.cloud
+        .from(DB_TABLE)
+        .select("*")
+        .not("ended_at", "is", null)
+        .order("started_at", { ascending: false }),
+    ),
+    must(app.cloud.from(GOAL_TABLE).select("zone_id,photo_path,updated_at")),
     pending.all(),
   ]);
-  if (rowsResult.error) throw rowsResult.error;
-  if (goalsResult.error) throw goalsResult.error;
-  const rows = rowsResult.data,
-    goals = goalsResult.data;
   const urls = await signedUrls([
     ...rows.flatMap((r) => [r.before_path, r.after_path]),
     ...goals.map((g) => g.photo_path),
@@ -625,15 +649,15 @@ async function refreshCloud() {
 }
 // 가벼운 변경 확인: id·공유 여부만 받아 보고, 달라졌거나 사진 링크가 만료되기 전일 때만 전체를 다시 불러옵니다.
 async function checkCloudChanges() {
-  const [{ data, error }, { data: goals, error: goalError }] =
-    await Promise.all([
+  const [rows, goals] = await Promise.all([
+    must(
       app.cloud.from(DB_TABLE).select("id,shared").not("ended_at", "is", null),
-      app.cloud.from(GOAL_TABLE).select("zone_id,updated_at"),
-    ]);
-  if (error || goalError) throw error || goalError;
+    ),
+    must(app.cloud.from(GOAL_TABLE).select("zone_id,updated_at")),
+  ]);
   app.checkedAt = Date.now();
   if (
-    signature(data, goals) === app.sig &&
+    signature(rows, goals) === app.sig &&
     Date.now() - app.fullAt < 45 * 60 * 1000
   )
     return false;
@@ -645,31 +669,28 @@ async function uploadPhoto(path, blob, upsert = false) {
     .from(PHOTO_BUCKET)
     .upload(path, blob, { upsert, contentType: "image/jpeg" });
   // 재전송 중 이미 올라간 사진이면 그대로 사용
-  if (
-    error &&
-    !(
-      !upsert &&
-      /already exists|duplicate|409/i.test(
-        `${error.message} ${error.statusCode || ""}`,
-      )
-    )
-  )
-    throw error;
+  const uploaded =
+    !upsert &&
+    /already exists|duplicate|409/i.test(
+      `${error?.message} ${error?.statusCode || ""}`,
+    );
+  if (error && !uploaded) throw error;
   return path;
 }
 async function saveGoal(zoneId, blob) {
-  if (!isOnline()) throw new Error("공유 서버에 연결되어 있지 않아요.");
+  requireOnline();
   const path = `${SPACE}/goals/${zoneId}.jpg`;
   await uploadPhoto(path, blob, true);
-  const { error } = await app.cloud.from(GOAL_TABLE).upsert(
-    {
-      zone_id: zoneId,
-      photo_path: path,
-      updated_at: new Date().toISOString(),
-    },
-    { onConflict: "space,zone_id" },
+  await must(
+    app.cloud.from(GOAL_TABLE).upsert(
+      {
+        zone_id: zoneId,
+        photo_path: path,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: "space,zone_id" },
+    ),
   );
-  if (error) throw error;
   const urls = await signedUrls([path]);
   if (urls[path]) app.goals[zoneId] = urls[path];
 }
@@ -689,17 +710,18 @@ async function beginRun(before) {
     activeSec: 0,
     shared: false,
   };
-  const { data, error } = await app.cloud
-    .from(DB_TABLE)
-    .insert({
-      zone_id: run.zoneId,
-      zone_name: run.zoneName,
-      tool: run.tool,
-      cleaner_name: PEOPLE[run.user],
-    })
-    .select("id,cleaning_day")
-    .single();
-  if (error) throw error;
+  const data = await must(
+    app.cloud
+      .from(DB_TABLE)
+      .insert({
+        zone_id: run.zoneId,
+        zone_name: run.zoneName,
+        tool: run.tool,
+        cleaner_name: PEOPLE[run.user],
+      })
+      .select("id,cleaning_day")
+      .single(),
+  );
   Object.assign(run, {
     id: data.id,
     cloudId: data.id,
@@ -710,12 +732,7 @@ async function beginRun(before) {
     `${SPACE}/${data.id}/before.jpg`,
     before.blob,
   );
-  const { data: startedAt, error: beginError } = await app.cloud.rpc(
-    "begin_cleaning",
-    { p_id: run.id },
-  );
-  if (beginError) throw beginError;
-  run.startedAt = startedAt;
+  run.startedAt = await rpc("begin_cleaning", { p_id: run.id });
   run.startMono = performance.now();
 }
 // 끝나지 않은 청소를 취소하면 서버의 임시 기록과 사진을 지웁니다.
@@ -727,8 +744,7 @@ async function cancelRun() {
   try {
     if (run.beforePath)
       await app.cloud.storage.from(PHOTO_BUCKET).remove([run.beforePath]);
-    const { error } = await app.cloud.from(DB_TABLE).delete().eq("id", run.id);
-    if (error) throw error;
+    await must(app.cloud.from(DB_TABLE).delete().eq("id", run.id));
   } catch (error) {
     console.warn("[공유 서버] 임시 기록 정리 실패", error);
   }
@@ -795,29 +811,24 @@ async function saveRun(run, after) {
 }
 // 청소 후 사진 업로드 + 서버 검증 함수(finish_cleaning). 둘 다 성공해야 '서버 저장 완료'입니다.
 async function finishOnServer(record, afterBlob) {
-  if (!isOnline()) throw new Error("공유 서버에 연결되어 있지 않아요.");
+  requireOnline();
   const blob = afterBlob || (await (await fetch(record.afterDataUrl)).blob());
-  const afterPath = await uploadPhoto(`${SPACE}/${record.id}/after.jpg`, blob);
+  const args = {
+    p_id: record.id,
+    p_after_path: await uploadPhoto(`${SPACE}/${record.id}/after.jpg`, blob),
+    p_tracking_status: record.trackingStatus,
+    p_elapsed_seconds: record.durationSec,
+    p_active_seconds: record.activeSec,
+  };
   // 걸레 기록은 영역 일치율을 받는 별도 함수(v8)로 저장 — 밀대 기록의 저장 방식은 그대로
-  const { error } = isWipe(record)
-    ? await app.cloud.rpc("finish_wipe_cleaning", {
-        p_id: record.id,
-        p_after_path: afterPath,
-        p_coverage: record.coverage,
-        p_coverage_grid: record.coverageGrid || null,
-        p_tracking_status: record.trackingStatus,
-        p_elapsed_seconds: record.durationSec,
-        p_active_seconds: record.activeSec,
-      })
-    : await app.cloud.rpc("finish_cleaning", {
-        p_id: record.id,
-        p_after_path: afterPath,
-        p_stroke_count: record.strokes,
-        p_tracking_status: record.trackingStatus,
-        p_elapsed_seconds: record.durationSec,
-        p_active_seconds: record.activeSec,
-      });
-  if (error) throw error;
+  if (isWipe(record))
+    await rpc("finish_wipe_cleaning", {
+      ...args,
+      p_coverage: record.coverage,
+      p_coverage_grid: record.coverageGrid || null,
+    });
+  else
+    await rpc("finish_cleaning", { ...args, p_stroke_count: record.strokes });
   delete record.syncError;
 }
 async function retrySync(record) {
@@ -830,9 +841,8 @@ async function retrySync(record) {
    한 구역: share_cleaning(기록 id) / 그날 남은 기록 모두: share_cleaning_day(날짜, 이름)
    기록을 새로 만들지 않고 공유 여부만 바꾸므로 여러 번 보내도 중복되지 않습니다. */
 async function shareRecord(record) {
-  if (!isOnline()) throw new Error("공유 서버에 연결되어 있지 않아요.");
-  const { error } = await app.cloud.rpc("share_cleaning", { p_id: record.id });
-  if (error) throw error;
+  requireOnline();
+  await rpc("share_cleaning", { p_id: record.id });
   await refreshCloud();
   if (!app.records.find((r) => r.id === record.id)?.shared)
     throw new Error("서버에서 공유 상태를 확인하지 못했어요.");
@@ -841,7 +851,7 @@ async function shareRecord(record) {
    다른 구역·이전 날짜 기록·목표 사진은 지우지 않으며, 서버 함수(delete_cleaning)도 오늘 기록만 지우도록 막혀 있습니다.
    다른 기기는 자동 동기화(변경 확인)로 같은 결과를 받습니다. */
 async function deleteRecord(record) {
-  if (!isOnline()) throw new Error("공유 서버에 연결되어 있지 않아요.");
+  requireOnline();
   const group = app.records.filter(
     (x) =>
       x.user === record.user &&
@@ -856,8 +866,7 @@ async function deleteRecord(record) {
     .from(PHOTO_BUCKET)
     .remove(paths);
   if (photoError) console.warn("[공유 서버] 사진 삭제 실패", photoError); // 기록이 지워지면 사진도 앱에서 보이지 않음
-  const { error } = await app.cloud.rpc("delete_cleaning", { p_id: record.id });
-  if (error) throw error;
+  await rpc("delete_cleaning", { p_id: record.id });
   await Promise.all(group.map((x) => pending.remove(x.id).catch(() => {})));
   await refreshCloud();
   if (app.records.some((x) => group.some((g) => g.id === x.id)))
@@ -866,21 +875,13 @@ async function deleteRecord(record) {
 // 걸레 청소는 서버에 v8(영역 일치율 칸·걸레 도구)이 있어야 저장할 수 있어서, 시작 전에 한 번 확인합니다.
 async function checkWipeReady() {
   if (app.wipeReady) return;
-  if (!isOnline()) throw new Error("공유 서버에 연결되어 있지 않아요.");
-  const { error } = await app.cloud
-    .from(DB_TABLE)
-    .select("coverage_pct")
-    .limit(1);
-  if (error) throw error;
+  requireOnline();
+  await must(app.cloud.from(DB_TABLE).select("coverage_pct").limit(1));
   app.wipeReady = true;
 }
 async function shareDay(day, user) {
-  if (!isOnline()) throw new Error("공유 서버에 연결되어 있지 않아요.");
-  const { error } = await app.cloud.rpc("share_cleaning_day", {
-    p_day: day,
-    p_name: PEOPLE[user],
-  });
-  if (error) throw error;
+  requireOnline();
+  await rpc("share_cleaning_day", { p_day: day, p_name: PEOPLE[user] });
   await refreshCloud();
   if (todayState().unshared.length)
     throw new Error("서버에서 공유 상태를 확인하지 못했어요.");
@@ -943,6 +944,12 @@ function go(name, params = {}, dir = 1) {
     setTimeout(() => pollCloud(), NAV_MS + 80);
 }
 const rerender = () => go(app.page, app.params, 0);
+const goHome = () => go("home", {}, -1);
+// 화면에 필요한 정보가 없을 때(새로고침·기록 삭제 등): 그 화면 대신 홈(또는 첫 화면)으로
+function bounce(name = "home", dir = -1) {
+  setTimeout(() => go(name, {}, dir));
+  return null;
+}
 // 같은 화면의 내용만 새 데이터로 바꿉니다 (깜빡임·처음 화면 이동·스크롤 초기화 없음)
 function softRefresh() {
   const el = currentPage();
@@ -1028,6 +1035,47 @@ function bar({ start = "", center = "", end = "" } = {}) {
 }
 const backBtn = () =>
   `<button class="icon-btn tap" data-act="back" aria-label="뒤로 가기">${ICON.back}</button>`;
+// 버튼을 '처리 중'(스피너 + 문구, 누를 수 없음)으로 바꾸고, 다시 누를 수 있게 되돌리는 함수를 돌려줌
+function busy(btn, label) {
+  btn.disabled = true;
+  btn.innerHTML = `<span class="spinner"></span>${label}`;
+  return (html) => {
+    btn.disabled = false;
+    btn.innerHTML = html;
+  };
+}
+// 기록 보내기 버튼 (결과 화면의 한 구역 · 캘린더의 남은 기록) — 두 번 눌러도 한 번만 전송
+async function sendAction(btn, send, doneText, ms) {
+  const restore = busy(btn, "보내는 중…");
+  try {
+    await send();
+    toast(doneText, ms);
+    softRefresh();
+  } catch (error) {
+    console.error("[공유 실패]", error);
+    restore("다시 보내기");
+    toast(`보내지 못했어요: ${errText(error)}`, 5000);
+  }
+}
+// 둘 중 하나를 고르는 버튼(결과 화면 비교 방식 · 걸레 영역 칠하기/지우기)
+// options: [[data-mode 값, 문구], [..., ...]] · rise: 결과 화면처럼 등장 애니메이션을 줄 때 순서(--i)
+const segControl = (label, options, current, rise = null) =>
+  `<div class="seg${rise === null ? "" : ` rise" style="--i:${rise}`}" data-i="${options.findIndex(([v]) => v === current) === 1 ? 1 : 0}" role="group" aria-label="${label}">
+    <span class="seg-ind"></span>${options.map(([v, text]) => `<button class="tap" data-act="mode" data-mode="${v}" aria-pressed="${v === current}">${text}</button>`).join("")}
+  </div>`;
+function selectSeg(el, btn) {
+  const buttons = $$(".seg button", el);
+  $(".seg", el).dataset.i = String(buttons.indexOf(btn));
+  pressOnly(buttons, btn);
+}
+// 카메라 위 상태 표시(점 + 문구) — tone: good(초록)·warn(노랑)·rec(빨강 깜빡임)
+const camPill = (id, text, tone = "") =>
+  `<span class="cam-pill" id="${id}"${tone ? ` data-tone="${tone}"` : ""}><i class="dot"></i><span>${text}</span></span>`;
+function setPill(pill, text, tone) {
+  $("span", pill).textContent = text;
+  if (tone) pill.dataset.tone = tone;
+}
+const CAL_BTN = `<button class="btn soft tap" data-act="calendar">청소 캘린더 보기</button>`; // 화면 아래 '청소 캘린더 보기'
 const calBtn = () =>
   `<button class="icon-btn tap" data-act="calendar" aria-label="청소 캘린더">${ICON.cal}</button>`;
 // 간단한 확인 팝업 (새 화면 없이 현재 화면 위에 표시). 선택 결과를 true/false로 돌려줍니다.
@@ -1077,12 +1125,19 @@ const updateStoreNotes = () =>
   $$(".page:not(.leaving) .store-note").forEach((n) => {
     n.outerHTML = storeNote();
   });
+// 기록 한 건의 결과: 걸레는 영역 일치율, 밀대는 횟수 (횟수가 없는 기록이면 noStrokes)
+const resultText = (r, noStrokes) =>
+  isWipe(r)
+    ? `일치율 ${pctText(r.coverage)}`
+    : Number.isInteger(r.strokes)
+      ? `${r.strokes}회`
+      : noStrokes;
 function recordRow(r) {
   const zone = zoneById(r.zoneId);
   return `<button class="row tap" data-act="record" data-id="${esc(r.id)}" aria-label="${esc(r.zoneName)} 청소 결과 보기">
     <span class="row-thumbs"><img src="${photo(r, "before") || zone?.photo || ""}" alt="" loading="lazy"><img src="${photo(r, "after") || zone?.photo || ""}" alt="" loading="lazy"></span>
     <span><span class="row-title">${esc(zone?.name || r.zoneName)}</span>
-      <span class="row-sub">${clock(r.startedAt)} · ${esc(r.tool || "도구 미기록")} · ${fmtDur(r.durationSec)} · ${isWipe(r) ? `일치율 ${pctText(r.coverage)}` : Number.isInteger(r.strokes) ? `${r.strokes}회` : "횟수 없음"}${r.user === app.user ? (r.shared ? " · 공유 완료" : " · 공유 전") : ""}</span></span>
+      <span class="row-sub">${clock(r.startedAt)} · ${esc(r.tool || "도구 미기록")} · ${fmtDur(r.durationSec)} · ${resultText(r, "횟수 없음")}${r.user === app.user ? (r.shared ? " · 공유 완료" : " · 공유 전") : ""}</span></span>
     ${ICON.right}
   </button>`;
 }
@@ -1116,9 +1171,7 @@ PAGES.welcome = () => {
     actions: {
       pick: (t, e, el) => {
         app.pendingUser = t.dataset.user;
-        $$(".choice", el).forEach((c) =>
-          c.setAttribute("aria-pressed", String(c === t)),
-        );
+        pressOnly($$(".choice", el), t);
         $('[data-act="next"]', el).disabled = false;
       },
       next: (t) => enterAs(app.pendingUser, t),
@@ -1131,8 +1184,7 @@ async function enterAs(user, button) {
   app.user = user;
   store.set("cleaning-user", user);
   app.selectedZone = null;
-  button.disabled = true;
-  button.innerHTML = `<span class="spinner"></span>공유 서버 연결 중…`;
+  busy(button, "공유 서버 연결 중…");
   if (isOnline()) {
     try {
       await refreshCloud();
@@ -1150,10 +1202,7 @@ async function enterAs(user, button) {
 
 /* ── 7-2. 화면: 홈 (담당자 / 비담당자 / 일정 없는 날) ───── */
 PAGES.home = () => {
-  if (!app.user) {
-    setTimeout(() => go("welcome", {}, null));
-    return null;
-  }
+  if (!app.user) return bounce("welcome", null);
   const s = todayState();
   const base = {
     bar: bar({ start: userChip(), center: wordmark("small"), end: calBtn() }),
@@ -1173,6 +1222,24 @@ function zoneTile(
     <span class="zone-text"><span class="zone-name">${zone.name}</span><span class="zone-state">${label}</span></span>
   </button>`;
 }
+// 오늘의 네 구역 타일 — 기록이 없는 구역은 empty [상태, 문구] (담당자: 청소 전 / 상대방: 공유 전)
+const zoneGrid = (s, empty, sel = null, pop = null) =>
+  `<div class="zone-grid">${ZONES.map((z, i) => {
+    const r = s.byZone[z.id];
+    const [state, label] = r
+      ? [
+          r.shared ? "shared" : "done",
+          `${r.shared ? "공유 완료" : "청소 완료"} · ${fmtDur(r.durationSec)}`,
+        ]
+      : empty;
+    return zoneTile(z, {
+      state,
+      label,
+      selected: sel === z.id,
+      i: i + 3,
+      pop: pop === z.id,
+    });
+  }).join("")}</div>`;
 function homeCleaner(s) {
   const sel =
     app.selectedZone && !s.byZone[app.selectedZone] ? app.selectedZone : null;
@@ -1184,11 +1251,10 @@ function homeCleaner(s) {
   const startLabel = (id) =>
     id ? `${zoneById(id).name} 청소하기` : "청소할 구역을 선택해 주세요";
   let foot;
-  if (!s.canClean)
-    foot = `<button class="btn soft tap" data-act="calendar">청소 캘린더 보기</button>`;
+  if (!s.canClean) foot = CAL_BTN;
   else if (s.complete)
     foot = s.allShared
-      ? `<p class="foot-note sent">${ICON.check}${PEOPLE[s.partner]}님께 오늘의 기록을 모두 보냈어요</p><button class="btn soft tap" data-act="calendar">청소 캘린더 보기</button>`
+      ? `<p class="foot-note sent">${ICON.check}${PEOPLE[s.partner]}님께 오늘의 기록을 모두 보냈어요</p>${CAL_BTN}`
       : `<button class="btn tap" data-act="complete">오늘의 청소 마무리하기</button>`;
   else
     foot = `<button class="btn tap" data-act="start" ${sel ? "" : "disabled"}>${startLabel(sel)}</button>`;
@@ -1199,18 +1265,7 @@ function homeCleaner(s) {
       <div class="progress-head rise" style="--i:2"><span>${ZONES.length}개 구역 중 <b>${s.done}개</b> 완료</span><span class="num muted">${s.done}/${ZONES.length}</span></div>
       <div class="progress rise" style="--i:2" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><i style="width:${from}%" data-to="${pct}"></i></div>
       <h2 class="section-label rise" style="--i:3">${s.complete ? "모든 구역을 청소했어요" : "청소할 구역을 선택해 주세요"}</h2>
-      <div class="zone-grid">${ZONES.map((z, i) => {
-        const r = s.byZone[z.id];
-        return zoneTile(z, {
-          state: !r ? "todo" : r.shared ? "shared" : "done",
-          label: !r
-            ? "청소 전"
-            : `${r.shared ? "공유 완료" : "청소 완료"} · ${fmtDur(r.durationSec)}`,
-          selected: sel === z.id,
-          i: i + 3,
-          pop: pop === z.id,
-        });
-      }).join("")}</div>
+      ${zoneGrid(s, ["todo", "청소 전"], sel, pop)}
       ${!s.canClean ? `<p class="notice">공유 서버에 연결되지 않아 지금은 청소를 기록할 수 없어요. 아래 저장 상태를 눌러 다시 연결해 주세요.</p>` : ""}
       ${storeNote()}`,
     foot,
@@ -1234,12 +1289,7 @@ function homeCleaner(s) {
           return;
         }
         app.selectedZone = app.selectedZone === id ? null : id;
-        $$(".zone", el).forEach((z) =>
-          z.setAttribute(
-            "aria-pressed",
-            String(z.dataset.zone === app.selectedZone),
-          ),
-        );
+        pressOnly($$(".zone", el), app.selectedZone && t);
         const btn = $('[data-act="start"]', el);
         btn.disabled = !app.selectedZone;
         btn.textContent = startLabel(app.selectedZone);
@@ -1272,18 +1322,11 @@ function homeViewer(s) {
         </div>
       </div>
       <h2 class="section-label rise" style="--i:3">오늘의 청소 구역</h2>
-      <div class="zone-grid">${ZONES.map((z, i) => {
-        const r = s.byZone[z.id];
-        return zoneTile(z, {
-          state: r ? "shared" : "wait",
-          label: r ? `공유 완료 · ${fmtDur(r.durationSec)}` : "공유 전",
-          i: i + 3,
-        });
-      }).join("")}</div>
+      ${zoneGrid(s, ["wait", "공유 전"])}
       ${storeNote()}`,
     foot: s.anyShared
       ? `<button class="btn tap" data-act="report">공유받은 기록 보기</button>`
-      : `<button class="btn soft tap" data-act="calendar">청소 캘린더 보기</button>`,
+      : CAL_BTN,
     actions: {
       zone: (t) => {
         const r = s.byZone[t.dataset.zone];
@@ -1317,16 +1360,11 @@ function homeFree(s) {
       <h2 class="section-label rise" style="--i:4">최근 청소 기록</h2>
       <div class="rise" style="--i:5">${
         last
-          ? `<p class="caption">${longDate(last.key)} · ${PEOPLE[last.records[0].user]}님</p><div class="rows">${ZONES.map(
-              (z) => last.byZone[z.id],
-            )
-              .filter(Boolean)
-              .map(recordRow)
-              .join("")}</div>`
+          ? `<p class="caption">${longDate(last.key)} · ${PEOPLE[last.records[0].user]}님</p><div class="rows">${zoneRecords(last.byZone).map(recordRow).join("")}</div>`
           : `<p class="caption">아직 확인할 수 있는 청소 기록이 없어요. 첫 기록이 공유되면 여기에 표시돼요.</p>`
       }</div>
       ${storeNote()}`,
-    foot: `<button class="btn soft tap" data-act="calendar">청소 캘린더 보기</button>`,
+    foot: CAL_BTN,
     actions: {
       record: (t) => go("record", { id: t.dataset.id, from: "home" }),
     },
@@ -1336,10 +1374,7 @@ function homeFree(s) {
 /* ── 8. 화면: 도구 선택 ─────────────────────────────────── */
 PAGES.tool = () => {
   const zone = app.zone;
-  if (!zone) {
-    setTimeout(() => go("home", {}, -1));
-    return null;
-  }
+  if (!zone) return bounce();
   const tool = (t) => `
     <button class="choice tap" data-act="pick" data-tool="${t.id}" aria-pressed="${app.tool === t.id}">
       <span class="choice-art tool">${TOOL_ART[t.art]}</span>
@@ -1356,25 +1391,21 @@ PAGES.tool = () => {
       <div class="goal-row zone-ctx rise" style="--i:4"><img src="${zone.photo}" alt="">
         <div><p>청소할 구역 · ${zone.name}</p><p class="caption">다음 단계에서 이 공간이 잘 보이도록 휴대폰을 거치해요</p></div></div>`,
     foot: `<button class="btn tap" data-act="next" ${app.tool ? "" : "disabled"}>다음</button>`,
-    back: () => go("home", {}, -1),
+    back: goHome,
     actions: {
       pick: (t, e, el) => {
         app.tool = t.dataset.tool;
-        $$(".choice", el).forEach((c) =>
-          c.setAttribute("aria-pressed", String(c === t)),
-        );
+        pressOnly($$(".choice", el), t);
         $('[data-act="next"]', el).disabled = false;
         $(".steps", el).outerHTML = steps(1); // 걸레는 영역 지정 단계가 더해져 4단계
       },
       next: async (t) => {
         if (isWipe(app)) {
-          t.disabled = true;
-          t.innerHTML = `<span class="spinner"></span>확인 중…`;
+          const restore = busy(t, "확인 중…");
           try {
             await checkWipeReady();
           } catch (error) {
-            t.disabled = false;
-            t.textContent = "다음";
+            restore("다음");
             toast(`걸레 청소를 시작할 수 없어요: ${errText(error)}`, 5200);
             return;
           }
@@ -1388,10 +1419,7 @@ PAGES.tool = () => {
 /* ── 8-2. 화면: 휴대폰 거치 · 카메라 준비 ───────────────── */
 PAGES.setup = () => {
   const zone = app.zone;
-  if (!zone || !app.tool) {
-    setTimeout(() => go("home", {}, -1));
-    return null;
-  }
+  if (!zone || !app.tool) return bounce();
   const goal = goalFor(zone.id);
   return {
     bar: bar({
@@ -1405,7 +1433,7 @@ PAGES.setup = () => {
       <div class="cam setup rise" style="--i:2" id="cam">
         <img class="ref" src="${goal}" alt="${zone.name} 목표 상태 사진">
         <video playsinline muted autoplay></video>
-        <span class="cam-pill" id="cam-pill"><i class="dot"></i><span>목표 상태 사진</span></span>
+        ${camPill("cam-pill", "목표 상태 사진")}
         <p class="cam-guide" id="cam-guide">이 사진과 비슷한 구도로 맞춰주세요</p>
         <button class="ghost-toggle tap" data-act="ghost" hidden>기준 사진 끄기</button>
         <div class="countdown"></div><div class="flash"></div>
@@ -1422,33 +1450,30 @@ PAGES.setup = () => {
     actions: {
       camOn: async (t, e, el) => {
         const frame = $("#cam", el);
-        t.disabled = true;
-        t.innerHTML = `<span class="spinner"></span>카메라 연결 중…`;
+        const restore = busy(t, "카메라 연결 중…");
         try {
           await openCamera();
           await attachVideo($("video", frame));
           frame.classList.add("on");
-          $("#cam-pill span", el).textContent = "카메라 켜짐 · 기준 사진 겹침";
-          $("#cam-pill", el).dataset.tone = "rec";
+          setPill($("#cam-pill", el), "카메라 켜짐 · 기준 사진 겹침", "rec");
           $("#cam-guide", el).hidden = true;
           $('[data-act="ghost"]', el).hidden = false;
           $("#rec-label", el).hidden = false;
           t.dataset.act = "begin";
-          t.disabled = false;
-          t.textContent = "이 구도로 청소 시작";
+          restore("이 구도로 청소 시작");
         } catch (error) {
           stopCamera();
-          t.disabled = false;
-          t.textContent = "카메라 다시 켜기";
+          restore("카메라 다시 켜기");
           toast(cameraErrorText(error), 4200);
         }
       },
       ghost: (t, e, el) => {
         const off = $("#cam", el).classList.toggle("no-ghost");
         t.textContent = off ? "기준 사진 겹쳐보기" : "기준 사진 끄기";
-        $("#cam-pill span", el).textContent = off
-          ? "카메라 켜짐"
-          : "카메라 켜짐 · 기준 사진 겹침";
+        setPill(
+          $("#cam-pill", el),
+          off ? "카메라 켜짐" : "카메라 켜짐 · 기준 사진 겹침",
+        );
       },
       begin: async (t, e, el) => {
         const frame = $("#cam", el);
@@ -1505,11 +1530,7 @@ const WIPE_GUIDE = `<ol class="guide-steps">
 PAGES.area = () => {
   const zone = app.zone,
     area = app.area;
-  if (!zone || !area?.before) {
-    setTimeout(() => go("home", {}, -1));
-    return null;
-  }
-  const mode = area.mode || "add";
+  if (!zone || !area?.before) return bounce();
   return {
     cls: "fit",
     bar: bar({ start: backBtn(), center: steps(3) }),
@@ -1519,14 +1540,17 @@ PAGES.area = () => {
       <div class="cam-fit"><div class="cam area" id="area">
         <img src="${area.before.dataUrl}" alt="${zone.name} 청소 전 사진" draggable="false">
         <canvas aria-hidden="true"></canvas>
-        <span class="cam-pill" id="area-pill" data-tone="rec"><i class="dot"></i><span>닦을 면을 찾는 중</span></span>
+        ${camPill("area-pill", "닦을 면을 찾는 중", "rec")}
       </div></div>
       <div class="area-tools">
-        <div class="seg" data-i="${mode === "erase" ? 1 : 0}" role="group" aria-label="영역 고치기">
-          <span class="seg-ind"></span>
-          <button class="tap" data-act="mode" data-mode="add" aria-pressed="${mode === "add"}">칠하기</button>
-          <button class="tap" data-act="mode" data-mode="erase" aria-pressed="${mode === "erase"}">지우기</button>
-        </div>
+        ${segControl(
+          "영역 고치기",
+          [
+            ["add", "칠하기"],
+            ["erase", "지우기"],
+          ],
+          area.mode || "add",
+        )}
         <button class="link tap" data-act="undo">되돌리기</button>
         <button class="link tap" data-act="auto">자동</button>
       </div>
@@ -1540,10 +1564,7 @@ PAGES.area = () => {
     actions: {
       mode: (t, e, el) => {
         area.mode = t.dataset.mode;
-        $(".seg", el).dataset.i = area.mode === "erase" ? "1" : "0";
-        $$(".seg button", el).forEach((b) =>
-          b.setAttribute("aria-pressed", String(b === t)),
-        );
+        selectSeg(el, t);
       },
       undo: (t, e, el) => {
         if (!area.history?.length) {
@@ -1580,8 +1601,8 @@ PAGES.area = () => {
         });
         if (!ok || !el.isConnected) return;
         const backButton = $('[data-act="back"]', el);
-        t.disabled = backButton.disabled = true;
-        t.innerHTML = `<span class="spinner"></span>청소를 시작하는 중…`;
+        backButton.disabled = true;
+        const restore = busy(t, "청소를 시작하는 중…");
         try {
           await openCamera(); // 화면을 잠시 벗어났다 돌아왔다면 카메라를 다시 켬
           await beginRun(area.before);
@@ -1590,8 +1611,8 @@ PAGES.area = () => {
         } catch (error) {
           await cancelRun();
           console.error("[청소 시작 실패]", error);
-          t.disabled = backButton.disabled = false;
-          t.textContent = "이 영역으로 걸레질 시작";
+          backButton.disabled = false;
+          restore("이 영역으로 걸레질 시작");
           toast(
             `청소를 시작하지 못했어요: ${error?.name ? cameraErrorText(error) : errText(error)}`,
             5000,
@@ -1660,8 +1681,7 @@ function paintArea(el) {
       : area.edited
         ? ["직접 고친 닦을 영역", "good"]
         : ["자동으로 찾은 닦을 영역", "good"];
-    $("#area-pill span", el).textContent = text;
-    $("#area-pill", el).dataset.tone = tone;
+    setPill($("#area-pill", el), text, tone);
     $("#area-cap", el).innerHTML = enough
       ? `사진의 <b>${Math.round(pct)}%</b>를 닦을 영역으로 정했어요 · 탭하면 비슷한 면을 한 번에, 드래그하면 붓처럼 고쳐요`
       : "닦을 면을 탭하면 비슷한 부분을 한 번에 칠해요 · 드래그하면 붓처럼 칠해요";
@@ -1695,11 +1715,7 @@ function bindAreaBrush(el, box) {
     if (!area.mask) return;
     down = last = at(e);
     brushing = false;
-    try {
-      box.setPointerCapture(e.pointerId);
-    } catch {
-      /* 무시 */
-    }
+    capturePointer(box, e);
   });
   box.addEventListener("pointermove", (e) => {
     if (!down) return;
@@ -1781,14 +1797,11 @@ function observeFit(wrap, box, after) {
 /* ── 8-4. 화면: 청소 중 ──────────────────────────────────── */
 PAGES.camera = () => {
   const run = app.run;
-  if (!run) {
-    setTimeout(() => go("home", {}, -1));
-    return null;
-  }
+  if (!run) return bounce();
   const wipe = isWipe(run); // 걸레: 횟수 대신 청소 영역 가이드와 일치율
   const cam = `<div class="cam live on ${wipe ? "wipe" : ""}" id="cam" aria-label="카메라 화면. ${wipe ? "걸레" : "밀대 헤드"}를 드래그해 네모로 감싸면 그 도구를 따라가요">
         <video playsinline muted autoplay></video>
-        <span class="cam-pill" id="track-pill" data-tone="rec"><i class="dot"></i><span>카메라를 맞추는 중</span></span>
+        ${camPill("track-pill", "카메라를 맞추는 중", "rec")}
         <div class="countdown"></div><div class="flash"></div>
       </div>`;
   return {
@@ -1854,7 +1867,7 @@ PAGES.camera = () => {
         t.disabled = true;
         await cancelRun();
         toast("청소를 취소했어요. 이번 기록과 사진은 저장하지 않았어요.");
-        go("home", {}, -1);
+        goHome();
       },
       finish: async (t, e, el) => {
         const run = app.run;
@@ -1931,15 +1944,17 @@ async function attachVideo(video) {
     ]);
   }
 }
-function cameraErrorText(error) {
-  if (error?.name === "NotAllowedError")
-    return "카메라 권한이 거부됐어요. 브라우저 설정에서 카메라를 허용해 주세요.";
-  if (error?.name === "NotFoundError" || error?.name === "OverconstrainedError")
-    return "사용할 수 있는 카메라를 찾지 못했어요.";
-  if (error?.name === "NotReadableError")
-    return "다른 앱이 카메라를 쓰고 있어요. 다른 앱을 닫고 다시 시도해 주세요.";
-  return error?.message || "카메라를 켜지 못했어요.";
-}
+const NO_CAMERA = "사용할 수 있는 카메라를 찾지 못했어요.";
+const CAMERA_ERRORS = {
+  NotAllowedError:
+    "카메라 권한이 거부됐어요. 브라우저 설정에서 카메라를 허용해 주세요.",
+  NotFoundError: NO_CAMERA,
+  OverconstrainedError: NO_CAMERA,
+  NotReadableError:
+    "다른 앱이 카메라를 쓰고 있어요. 다른 앱을 닫고 다시 시도해 주세요.",
+};
+const cameraErrorText = (error) =>
+  CAMERA_ERRORS[error?.name] || error?.message || "카메라를 켜지 못했어요.";
 function stopCamera() {
   app.resizeObs?.disconnect();
   app.resizeObs = null;
@@ -1981,55 +1996,53 @@ function flash(frame) {
   f.classList.add("go");
 }
 // 사진은 화면과 같은 3:4 세로 구도로 가운데를 잘라 저장합니다 → 전후·목표 사진을 같은 비율로 비교
-function captureFrame(video) {
+async function captureFrame(video) {
   const vw = video.videoWidth,
     vh = video.videoHeight;
-  if (!vw || !vh)
-    return Promise.reject(new Error("카메라 영상이 아직 준비되지 않았어요."));
-  let sw = vw,
-    sh = vh;
-  if (vw / vh > 3 / 4) sw = Math.round(vh * 0.75);
-  else sh = Math.round(vw / 0.75);
-  const canvas = document.createElement("canvas");
+  if (!vw || !vh) throw new Error("카메라 영상이 아직 준비되지 않았어요.");
+  const c = photoCrop(vw, vh),
+    sw = Math.round(c.w * vw),
+    sh = Math.round(c.h * vh);
   const scale = Math.min(1, 960 / sh);
-  canvas.width = Math.round(sw * scale);
-  canvas.height = Math.round(sh * scale);
-  canvas
-    .getContext("2d")
-    .drawImage(
-      video,
-      (vw - sw) / 2,
-      (vh - sh) / 2,
-      sw,
-      sh,
-      0,
-      0,
-      canvas.width,
-      canvas.height,
-    );
-  return canvasToJpeg(canvas, 0.82, "사진을 촬영하지 못했어요.").then(
-    (blob) =>
-      new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve({ blob, dataUrl: reader.result });
-        reader.onerror = () => reject(new Error("사진을 읽지 못했어요."));
-        reader.readAsDataURL(blob);
-      }),
+  const canvas = drawCanvas(
+    video,
+    Math.round(sw * scale),
+    Math.round(sh * scale),
+    [(vw - sw) / 2, (vh - sh) / 2, sw, sh],
   );
+  const blob = await canvasToJpeg(canvas, 0.82, "사진을 촬영하지 못했어요.");
+  const dataUrl = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error("사진을 읽지 못했어요."));
+    reader.readAsDataURL(blob);
+  });
+  return { blob, dataUrl };
+}
+// 그림(영상·사진)을 w×h 캔버스에 그림 — from: 원본에서 잘라 올 [x, y, 너비, 높이] (없으면 전체)
+// read: 픽셀을 읽어 분석할 캔버스면 true (브라우저가 읽기 빠른 방식으로 만듦)
+function drawCanvas(source, w, h, from = null, read = false) {
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext(
+    "2d",
+    read ? { willReadFrequently: true } : undefined,
+  );
+  if (from) ctx.drawImage(source, ...from, 0, 0, w, h);
+  else ctx.drawImage(source, 0, 0, w, h);
+  return canvas;
 }
 // 캔버스 → JPEG 파일. 사진 저장소는 JPEG만 받습니다.
 // 일부 Safari(아이패드 등)는 toBlob에 JPEG를 요청해도 PNG를 돌려주므로 결과 형식을 확인하고,
 // PNG가 오면 toDataURL로 JPEG를 다시 만들어 봄 → 그래도 JPEG를 못 만드는 브라우저면 형식 표시만 JPEG로 붙여 올림
 // (이미지를 보여 줄 때 브라우저는 파일 내용을 보고 PNG로 알아서 읽으므로 화면에는 그대로 보입니다)
 async function canvasToJpeg(canvas, quality, failText) {
-  const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
+  const blob = await new Promise((resolve) =>
+    canvas.toBlob(resolve, "image/jpeg", quality),
+  );
   if (blob?.type === "image/jpeg") return blob;
-  let url = "";
-  try {
-    url = canvas.toDataURL("image/jpeg", quality);
-  } catch {
-    /* 무시하고 아래로 */
-  }
+  const url = attempt(() => canvas.toDataURL("image/jpeg", quality), "");
   if (url.startsWith("data:image/jpeg")) return (await fetch(url)).blob();
   if (blob) return new Blob([blob], { type: "image/jpeg" });
   throw new Error(failText);
@@ -2038,10 +2051,11 @@ async function canvasToJpeg(canvas, quality, failText) {
 async function compressImage(file) {
   const source = await createImageBitmap(file);
   const scale = Math.min(1, 1200 / Math.max(source.width, source.height));
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.round(source.width * scale);
-  canvas.height = Math.round(source.height * scale);
-  canvas.getContext("2d").drawImage(source, 0, 0, canvas.width, canvas.height);
+  const canvas = drawCanvas(
+    source,
+    Math.round(source.width * scale),
+    Math.round(source.height * scale),
+  );
   source.close?.();
   return canvasToJpeg(canvas, 0.82, "사진을 변환하지 못했어요.");
 }
@@ -2085,6 +2099,10 @@ class CleaningTracker {
   center() {
     return { x: this.box.x + this.box.w / 2, y: this.box.y + this.box.h / 2 };
   }
+  // 놓친 도구를 다시 찾는 중 (화면이 어두워 놓친 경우 포함)
+  get searching() {
+    return this.status === "searching" || this.status === "dark";
+  }
   process(rgba, w, h, now) {
     const dt = this.lastAt ? Math.min(250, now - this.lastAt) : 0;
     this.lastAt = now;
@@ -2111,12 +2129,11 @@ class CleaningTracker {
       this.pending = null;
       return;
     }
+    // 따라갈 도구가 없으면(지정 전·놓침·바닥과 같은 색) 사용자가 다시 감쌀 때까지 쉼
     if (
       !this.box ||
       !prev ||
-      this.status === "needtarget" ||
-      this.status === "lost" ||
-      this.status === "flat"
+      ["needtarget", "lost", "flat"].includes(this.status)
     )
       return;
 
@@ -2124,7 +2141,7 @@ class CleaningTracker {
     this.cam.x += bg.dx;
     this.cam.y += bg.dy;
     const shaking = bg.ok && Math.hypot(bg.dx, bg.dy) > TRACK.SHAKE_PX; // 배경 점이 부족해 모를 때는 흔들림으로 보지 않음
-    if (this.status === "searching" || this.status === "dark") {
+    if (this.searching) {
       this.reacquire(frame, bg, now);
       return;
     }
@@ -2151,27 +2168,26 @@ class CleaningTracker {
       this.fail(now);
       return;
     }
-    const nc = { x: hit.x, y: hit.y };
-    if (nc.x < 0 || nc.y < 0 || nc.x > this.w || nc.y > this.h) {
+    if (hit.x < 0 || hit.y < 0 || hit.x > this.w || hit.y > this.h) {
       this.fail(now);
       return;
     } // 화면 밖으로 나감
-    const vx = nc.x - c.x - bg.dx,
-      vy = nc.y - c.y - bg.dy,
+    const vx = hit.x - c.x - bg.dx,
+      vy = hit.y - c.y - bg.dy,
       vmax = Math.max(b.w, b.h);
     this.vel = { x: clamp(vx, -vmax, vmax), y: clamp(vy, -vmax, vmax) };
-    this.box = { x: nc.x - hit.w / 2, y: nc.y - hit.h / 2, w: hit.w, h: hit.h };
+    this.box = centerBox(hit);
     // 헤드가 다른 바닥(그림자·다른 무늬) 위로 가도 구분되도록 둘레 색은 계속 새로 배움. 헤드 색은 아주 천천히
     if (hit.score > 0.7 * this.ref && ++this.ticks % 3 === 0)
-      this.learn(frame, nc, hit.w, hit.h, 0.03, TRACK.LEARN);
+      this.learn(frame, hit, hit.w, hit.h, 0.03, TRACK.LEARN);
     if (hit.score > this.ref) this.ref += (hit.score - this.ref) * 0.02; // 배울수록 헤드가 더 뚜렷해지면 기준도 천천히 올림
     this.status = shaking ? "shake" : "tracking";
-    this.trail.push({ x: nc.x, y: nc.y, t: now });
+    this.trail.push({ x: hit.x, y: hit.y, t: now });
     while (this.trail.length && now - this.trail[0].t > TRACK.TRAIL_MS)
       this.trail.shift();
     // 카메라 움직임을 뺀 '배경 기준' 위치로 왕복 판정 (흔들린 순간은 건너뜀)
     if (!shaking)
-      this.step({ x: nc.x - this.cam.x, y: nc.y - this.cam.y, t: now });
+      this.step({ x: hit.x - this.cam.x, y: hit.y - this.cam.y, t: now });
   }
   // 지정한 영역에서 헤드 색을 배우고, 대충 크게 감쌌어도 헤드에 맞게 네모를 줄임
   start(frame, sel, now) {
@@ -2220,33 +2236,28 @@ class CleaningTracker {
     let fit = null;
     for (const r of tried)
       if (r.score >= 0.85 * top && (!fit || r.w * r.h > fit.w * fit.h)) fit = r;
-    if (!fit || fit.score < TRACK.COLOR_OK) {
+    // 바닥과 색이 거의 같아 헤드를 가려낼 수 없음
+    const flat = () => {
       this.status = "flat";
       this.box = null;
-      return;
-    } // 바닥과 색이 거의 같음
+    };
+    if (!fit || fit.score < TRACK.COLOR_OK) return flat();
     this.learn(frame, fit, fit.w, fit.h, 1, 1); // 고른 네모로 마지막으로 배움
-    const final = this.locate(frame, fit, fit.w, fit.h, 2, [[1, 1]], false);
-    if (!final || final.score < TRACK.COLOR_OK) {
-      this.status = "flat";
-      this.box = null;
-      return;
-    }
-    const c = { x: final.x, y: final.y };
+    const final = this.locate(frame, fit, fit.w, fit.h, 2, [[1, 1]], false); // 크기는 fit 그대로
+    if (!final || final.score < TRACK.COLOR_OK) return flat();
     this.ref = final.score; // 이 헤드의 '처음 색 대비' — 놓침 판단 기준
-    this.box = { x: c.x - fit.w / 2, y: c.y - fit.h / 2, w: fit.w, h: fit.h };
+    this.box = centerBox(final);
     this.size0 = { w: fit.w, h: fit.h };
     this.vel = { x: 0, y: 0 };
     this.cam = { x: 0, y: 0 };
     this.ticks = 0;
-    this.trail = [{ x: c.x, y: c.y, t: now }];
+    this.trail = [{ x: final.x, y: final.y, t: now }];
     this.status = "tracking";
     this.resetStroke();
   }
   // 이번 프레임에 도구를 확인하지 못함 → 바로 '찾는 중'으로 표시하고 횟수 측정 멈춤
   fail(now, status = "searching") {
-    if (this.status !== "searching" && this.status !== "dark")
-      this.lostAt = now;
+    if (!this.searching) this.lostAt = now; // 처음 놓친 시각부터 다시 찾는 시간을 셈
     this.status = status;
     this.trail = [];
   }
@@ -2309,20 +2320,13 @@ class CleaningTracker {
       seen[i] = 1;
       stack.push(i);
       while (stack.length) {
-        const j = stack.pop(),
-          x = j % bw,
-          y = (j / bw) | 0;
+        const j = stack.pop();
         if (L[j] >= 0.35) {
-          xs.push(x);
-          ys.push(y);
+          xs.push(j % bw);
+          ys.push((j / bw) | 0);
           sum += L[j];
         } // 테두리·점수는 실제 헤드 색 점으로만
-        for (const k of [
-          x > 0 ? j - 1 : -1,
-          x < bw - 1 ? j + 1 : -1,
-          y > 0 ? j - bw : -1,
-          y < bh - 1 ? j + bw : -1,
-        ]) {
+        for (const k of neighbors4(j, bw, bh)) {
           if (k >= 0 && !seen[k] && near[k]) {
             seen[k] = 1;
             stack.push(k);
@@ -2370,12 +2374,7 @@ class CleaningTracker {
       this.sizes(b, [0.8, 1, 1.25]),
     );
     if (!hit || hit.score < TRACK.FIND * this.ref) return; // 처음 헤드만큼 뚜렷한 색 덩어리일 때만 같은 헤드로 인정
-    this.box = {
-      x: hit.x - hit.w / 2,
-      y: hit.y - hit.h / 2,
-      w: hit.w,
-      h: hit.h,
-    };
+    this.box = centerBox(hit);
     this.vel = { x: 0, y: 0 };
     this.status = "tracking";
     this.trail = [{ x: hit.x, y: hit.y, t: now }];
@@ -2459,22 +2458,13 @@ class CleaningTracker {
       bigH = Math.max(...scales.map((s) => s[1]));
     const mx = (w) => Math.max(2, 0.3 * w),
       my = (h) => Math.max(2, 0.6 * h); // 둘레 두께
-    const ax = Math.max(
-      0,
-      Math.floor(guess.x - radius - (bw * bigW) / 2 - mx(bw * bigW) - 1),
-    );
-    const bx = Math.min(
-      W,
-      Math.ceil(guess.x + radius + (bw * bigW) / 2 + mx(bw * bigW) + 1),
-    );
-    const ay = Math.max(
-      0,
-      Math.floor(guess.y - radius - (bh * bigH) / 2 - my(bh * bigH) - 1),
-    );
-    const by = Math.min(
-      H,
-      Math.ceil(guess.y + radius + (bh * bigH) / 2 + my(bh * bigH) + 1),
-    );
+    // 가장 큰 후보 크기 + 둘레까지 담기는 탐색 범위
+    const reachX = radius + (bw * bigW) / 2 + mx(bw * bigW) + 1,
+      reachY = radius + (bh * bigH) / 2 + my(bh * bigH) + 1;
+    const ax = Math.max(0, Math.floor(guess.x - reachX)),
+      bx = Math.min(W, Math.ceil(guess.x + reachX));
+    const ay = Math.max(0, Math.floor(guess.y - reachY)),
+      by = Math.min(H, Math.ceil(guess.y + reachY));
     if (bx - ax < 4 || by - ay < 4) return null;
     const S = likeIntegral(frame, this.like, ax, ay, bx, by);
     const score = (x, y, w, h, m, n) => {
@@ -2532,7 +2522,8 @@ class CleaningTracker {
   background(prev, cur) {
     const b = this.box,
       pad = Math.max(b.w, b.h) * 0.4,
-      moves = [];
+      moves = [],
+      v = this.bgVel || { x: 0, y: 0 }; // 지난 프레임의 배경 움직임을 첫 추측으로
     for (let j = 1; j <= 10; j++) {
       for (let i = 1; i <= 8; i++) {
         const x = (i / 9) * this.w,
@@ -2544,15 +2535,9 @@ class CleaningTracker {
           y < b.y + b.h + pad
         )
           continue;
-        const f = lkTrack(
-          prev.levels,
-          cur.levels,
-          x,
-          y,
-          this.bgVel?.x || 0,
-          this.bgVel?.y || 0,
-        );
+        const f = lkTrack(prev.levels, cur.levels, x, y, v.x, v.y);
         if (!f) continue;
+        // 거꾸로 따라가 제자리로 돌아오는 점만 믿음 (가려지거나 무늬가 애매한 점 제외)
         const back = lkTrack(
           cur.levels,
           prev.levels,
@@ -2576,51 +2561,39 @@ class CleaningTracker {
     return { dx: this.bgVel.x, dy: this.bgVel.y, ok: true };
   }
   // 위아래 왕복 판정: 위로 MIN_TRAVEL 이상 → 다시 아래로 MIN_TRAVEL 이상 = 1회
+  // (dir: -1 위로, 1 아래로 — 화면 y는 아래로 갈수록 커짐)
   step(p) {
     if (!this.pivot) {
-      this.pivot = p;
-      this.extreme = p;
+      this.pivot = this.extreme = p;
       return;
     }
     const travel = TRACK.MIN_TRAVEL * this.h;
     if (this.dir === 0) {
-      if (this.pivot.y - p.y >= travel) {
-        this.dir = -1;
+      // 처음 방향 정하기 (아래로 출발한 것은 세지 않음)
+      if (Math.abs(p.y - this.pivot.y) >= travel) {
+        this.dir = p.y < this.pivot.y ? -1 : 1;
         this.extreme = p;
-      } // 위로 출발
-      else if (p.y - this.pivot.y >= travel) {
-        this.dir = 1;
-        this.extreme = p;
-      } // 아래로 출발 (세지 않음)
-      return;
-    }
-    if (this.dir === -1) {
-      if (p.y < this.extreme.y) {
-        this.extreme = p;
-        return;
-      } // 계속 올라가는 중
-      if (p.y - this.extreme.y < travel) return; // 아직 충분히 내려오지 않음
-      // 꼭대기에서 방향이 바뀌어 충분히 내려옴 → 올라간 구간과 내려온 구간이 모두 유효하면 1회
-      if (
-        this.leg(this.pivot, this.extreme) &&
-        this.leg(this.extreme, p, true)
-      ) {
-        this.count++;
-        this.lastCountAt = p.t;
       }
-      this.pivot = this.extreme;
-      this.extreme = p;
-      this.dir = 1;
       return;
     }
-    if (p.y > this.extreme.y) {
+    // 같은 방향으로 계속 가는 중이면 가장 멀리 간 지점만 갱신
+    if ((p.y - this.extreme.y) * this.dir > 0) {
       this.extreme = p;
       return;
-    } // 내려가는 중
-    if (this.extreme.y - p.y < travel) return;
-    this.pivot = this.extreme; // 바닥에서 다시 올라가기 시작
+    }
+    if (Math.abs(p.y - this.extreme.y) < travel) return; // 아직 충분히 되돌아오지 않음
+    // 꼭대기에서 방향이 바뀌어 충분히 내려옴 → 올라간 구간과 내려온 구간이 모두 유효하면 1회
+    if (
+      this.dir === -1 &&
+      this.leg(this.pivot, this.extreme) &&
+      this.leg(this.extreme, p, true)
+    ) {
+      this.count++;
+      this.lastCountAt = p.t;
+    }
+    this.pivot = this.extreme; // 방향이 바뀐 지점에서 반대 방향으로 다시 시작
     this.extreme = p;
-    this.dir = -1;
+    this.dir = -this.dir;
   }
   // 한 구간이 '세로 방향으로 충분히, 적당한 속도로' 움직였는지
   // partial: 꼭대기에서 막 내려오기 시작한 짧은 구간 → 내려온 거리만 확인 (방향은 올라간 구간 전체로 판단.
@@ -2642,6 +2615,23 @@ class CleaningTracker {
 /* 색 칸: 밝기 8단계 × 푸른빛↔누런빛(R−B) 16단계 × 분홍빛↔초록빛(G−(R+B)/2) 16단계
    색깔(푸른빛·누런빛)이 다르면 색깔로, 색깔이 같은 회색끼리면 밝기 차이로 헤드와 바닥을 구분합니다. */
 const COLOR_BINS = 8 * 16 * 16;
+// 가운데 좌표 + 크기 {x, y, w, h} → 왼쪽 위 기준 네모
+const centerBox = (c) => ({
+  x: c.x - c.w / 2,
+  y: c.y - c.h / 2,
+  w: c.w,
+  h: c.h,
+});
+// 가로 w·세로 h 격자에서 칸 p의 위·아래·왼쪽·오른쪽 이웃 (격자 밖은 -1)
+const neighbors4 = (p, w, h) => {
+  const x = p % w;
+  return [
+    x > 0 ? p - 1 : -1,
+    x < w - 1 ? p + 1 : -1,
+    p >= w ? p - w : -1,
+    p < (h - 1) * w ? p + w : -1,
+  ];
+};
 function colorBin(r, g, b, y) {
   const u = clamp(((r - b + 96) / 12) | 0, 0, 15);
   const v = clamp(((g - (r + b) / 2 + 72) / 9) | 0, 0, 15);
@@ -2865,13 +2855,11 @@ async function surfaceImage(blob) {
   const [w, h] = WIPE.GRID,
     k = 4,
     src = await createImageBitmap(blob);
-  const canvas = document.createElement("canvas");
-  canvas.width = w * k;
-  canvas.height = h * k;
-  const ctx = canvas.getContext("2d", { willReadFrequently: true });
-  ctx.drawImage(src, 0, 0, canvas.width, canvas.height);
+  const canvas = drawCanvas(src, w * k, h * k, null, true);
   src.close?.();
-  const px = ctx.getImageData(0, 0, canvas.width, canvas.height).data,
+  const px = canvas
+      .getContext("2d")
+      .getImageData(0, 0, canvas.width, canvas.height).data,
     n = w * h,
     FW = canvas.width,
     FH = canvas.height;
@@ -2940,25 +2928,27 @@ async function surfaceImage(blob) {
     T: tex,
   };
 }
-// 3×3 평균 (가장자리는 가장자리 값을 이어 씀)
+// 3×3 평균 = 가로 3칸 평균 → 세로 3칸 평균 (가장자리는 가장자리 값을 이어 씀)
 function blur3(src, w, h) {
-  const tmp = new Float32Array(w * h),
-    out = new Float32Array(w * h);
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      const i = y * w + x;
-      tmp[i] =
-        (src[x > 0 ? i - 1 : i] + src[i] + src[x < w - 1 ? i + 1 : i]) / 3;
-    }
-  }
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      const i = y * w + x;
+  const pass = (a, step, first, last) => {
+    const out = new Float32Array(w * h);
+    for (let i = 0; i < w * h; i++)
       out[i] =
-        (tmp[y > 0 ? i - w : i] + tmp[i] + tmp[y < h - 1 ? i + w : i]) / 3;
-    }
-  }
-  return out;
+        (a[first(i) ? i : i - step] + a[i] + a[last(i) ? i : i + step]) / 3;
+    return out;
+  };
+  const rows = pass(
+    src,
+    1,
+    (i) => i % w === 0,
+    (i) => i % w === w - 1,
+  );
+  return pass(
+    rows,
+    w,
+    (i) => i < w,
+    (i) => i >= w * (h - 1),
+  );
 }
 // 시작 칸들 주변 9×9의 색(L·a·b)·질감 평균과 흩어짐 (within이 있으면 그 안의 칸만)
 const SURFACE_SD = [
@@ -3024,14 +3014,8 @@ function growSurface(img, seeds, within = null) {
       queue[tail++] = s;
     }
   while (head < tail) {
-    const p = queue[head++],
-      x = p % w;
-    for (const q of [
-      x > 0 ? p - 1 : -1,
-      x < w - 1 ? p + 1 : -1,
-      p >= w ? p - w : -1,
-      p + w < n ? p + w : -1,
-    ]) {
+    const p = queue[head++];
+    for (const q of neighbors4(p, w, h)) {
       if (q < 0 || out[q] || !ok(q)) continue;
       const dl = 0.5 * (L[q] - L[p]),
         da = A[q] - A[p],
@@ -3117,12 +3101,7 @@ function eachBlob(mask, w, h, value, fn) {
         y = (p / w) | 0;
       cells.push(p);
       if (x === 0 || y === 0 || x === w - 1 || y === h - 1) edge = true;
-      for (const q of [
-        x > 0 ? p - 1 : -1,
-        x < w - 1 ? p + 1 : -1,
-        y > 0 ? p - w : -1,
-        y < h - 1 ? p + w : -1,
-      ]) {
+      for (const q of neighbors4(p, w, h)) {
         if (q >= 0 && !seen[q] && mask[q] === value) {
           seen[q] = 1;
           stack.push(q);
@@ -3489,11 +3468,7 @@ function bindToolSelect(
     if (app.run?.finishing) return;
     start = local(e);
     sel.box = null;
-    try {
-      frame.setPointerCapture(e.pointerId);
-    } catch {
-      /* 무시 */
-    }
+    capturePointer(frame, e);
   });
   frame.addEventListener("pointermove", (e) => {
     if (!start) return;
@@ -3548,23 +3523,15 @@ function startTracker(video, frame, el, wipe = null) {
   app.tracker = tracker;
   app.wipe = wipe;
   const sel = { box: null }; // 드래그 중인 선택 영역 (화면 좌표)
-  if (wipe)
-    bindToolSelect(
-      video,
-      frame,
-      el,
-      tracker,
-      sel,
-      "걸레를 지정했어요. 빨간 영역을 골고루 닦아 주세요 · 놓치면 다시 감싸면 돼요.",
-    );
-  else bindToolSelect(video, frame, el, tracker, sel);
+  const wipeHint =
+    "걸레를 지정했어요. 빨간 영역을 골고루 닦아 주세요 · 놓치면 다시 감싸면 돼요.";
+  bindToolSelect(video, frame, el, tracker, sel, wipe ? wipeHint : undefined); // 밀대는 기본 안내
   const ui = {
     time: $("#t-time", el),
     count: $("#t-count", el),
     cov: $("#t-cov", el),
     covWrap: $("#t-cov-wrap", el),
     pill: $("#track-pill", el),
-    pillText: $("#track-pill span", el),
   };
   let lastAnalysis = 0,
     lastSec = -1,
@@ -3602,35 +3569,45 @@ function startTracker(video, frame, el, wipe = null) {
       p.clear();
       const map = coverMap(video, frame);
       const toScreen = (x, y) => map.toScreen(x / tracker.w, y / tracker.h);
+      // 분석 이미지 기준 네모 → 화면 위 [x, y, 너비, 높이]
+      const screenRect = (b) => {
+        const a = toScreen(b.x, b.y),
+          z = toScreen(b.x + b.w, b.y + b.h);
+        return [a.x, a.y, z.x - a.x, z.y - a.y];
+      };
+      const dashed = (dash, rect, radius) => {
+        p.noFill();
+        p.drawingContext.setLineDash(dash);
+        p.rect(...rect, radius);
+        p.drawingContext.setLineDash([]);
+      };
       if (wipe) wipe.draw(p.drawingContext, map, video, tracker, now); // 청소 영역 가이드는 걸레 표시 아래에
       if (sel.box) {
         // 드래그 중인 선택 네모
         const b = sel.box;
-        p.noFill();
         p.stroke(255);
         p.strokeWeight(2);
-        p.drawingContext.setLineDash([6, 5]);
-        p.rect(
-          Math.min(b.x0, b.x1),
-          Math.min(b.y0, b.y1),
-          Math.abs(b.x1 - b.x0),
-          Math.abs(b.y1 - b.y0),
+        dashed(
+          [6, 5],
+          [
+            Math.min(b.x0, b.x1),
+            Math.min(b.y0, b.y1),
+            Math.abs(b.x1 - b.x0),
+            Math.abs(b.y1 - b.y0),
+          ],
           6,
         );
-        p.drawingContext.setLineDash([]);
       } else if (
         tracker.box &&
         (tracker.status === "tracking" || tracker.status === "shake")
       ) {
         // 실제로 추적 중인 헤드 영역과 중심점 (도구를 확인한 프레임에서만 초록색)
         const b = tracker.box,
-          a = toScreen(b.x, b.y),
-          z = toScreen(b.x + b.w, b.y + b.h),
           t = tracker.trail;
         p.noFill();
         p.stroke(116, 224, 148, 170);
         p.strokeWeight(1.5);
-        p.rect(a.x, a.y, z.x - a.x, z.y - a.y, 8);
+        p.rect(...screenRect(b), 8);
         p.strokeWeight(2);
         for (let i = 1; i < t.length; i++) {
           const u = toScreen(t[i - 1].x, t[i - 1].y),
@@ -3644,15 +3621,9 @@ function startTracker(video, frame, el, wipe = null) {
         p.circle(c.x, c.y, 14);
       } else if (tracker.box && tracker.status === "searching") {
         // 찾는 중: 마지막 위치에 회색 점선만 (초록색 표시 없음)
-        const b = tracker.box,
-          a = toScreen(b.x, b.y),
-          z = toScreen(b.x + b.w, b.y + b.h);
-        p.noFill();
         p.stroke(255, 255, 255, 150);
         p.strokeWeight(1.5);
-        p.drawingContext.setLineDash([4, 4]);
-        p.rect(a.x, a.y, z.x - a.x, z.y - a.y, 8);
-        p.drawingContext.setLineDash([]);
+        dashed([4, 4], screenRect(tracker.box), 8);
       }
       // 숫자는 바뀔 때만 DOM 갱신 (카메라 성능 보호)
       const sec = Math.floor(((run.endMono ?? now) - run.startMono) / 1000);
@@ -3680,24 +3651,19 @@ function startTracker(video, frame, el, wipe = null) {
         void ui.count.offsetWidth;
         ui.count.classList.add("bump");
       }
-      const status = run.finishing
-        ? "finishing"
-        : wipe
-          ? wipe.moved && tracker.box
-            ? "moved"
-            : tracker.status === "tracking" && wipe.pct >= WIPE.DONE_PCT
-              ? "covered"
-              : tracker.status
-          : tracker.status === "tracking" &&
-              tracker.activeMs >= TRACK.RECOGNIZE_MS
-            ? "recognized"
-            : tracker.status;
+      // 상태 표시: 추적기 상태 + (밀대) 10초 이상 반복하면 '인식됨' / (걸레) 휴대폰 움직임·완료 기준 달성
+      let status = tracker.status;
+      const reached = wipe
+        ? wipe.pct >= WIPE.DONE_PCT
+        : tracker.activeMs >= TRACK.RECOGNIZE_MS;
+      if (run.finishing) status = "finishing";
+      else if (wipe?.moved && tracker.box) status = "moved";
+      else if (status === "tracking" && reached)
+        status = wipe ? "covered" : "recognized";
       if (status !== lastStatus) {
         lastStatus = status;
         const texts = wipe ? WIPE_TEXT : TRACK_TEXT;
-        const [text, tone] = texts[status] || texts.needtarget;
-        ui.pillText.textContent = text;
-        ui.pill.dataset.tone = tone;
+        setPill(ui.pill, ...(texts[status] || texts.needtarget));
       }
     };
   });
@@ -3710,10 +3676,7 @@ function startTracker(video, frame, el, wipe = null) {
 /* ── 10. 화면: 청소 결과 · 사진 비교 ─────────────────────── */
 PAGES.record = ({ id, from = "home", reportFrom = "home" }) => {
   const r = app.records.find((x) => String(x.id) === String(id));
-  if (!r) {
-    setTimeout(() => go("home", {}, -1));
-    return null;
-  }
+  if (!r) return bounce();
   const zone = zoneById(r.zoneId) || {
     id: r.zoneId,
     name: r.zoneName,
@@ -3745,12 +3708,14 @@ PAGES.record = ({ id, from = "home", reportFrom = "home" }) => {
           : `지난 청소보다 ${fmtDur(-d)} 짧게 청소했어요.`;
     deltaSub = `${shortDate(prev.date)} ${PEOPLE[prev.user] || ""}님 기록과 비교`;
   }
-  const backTo = () => {
-    if (from === "calendar") go("calendar", {}, -1);
-    else if (from === "report")
-      go("report", { day: r.date, from: reportFrom }, -1);
-    else go("home", {}, -1);
-  };
+  // 들어온 화면으로 돌아가기: [하단 버튼 문구, 이동]
+  const [backLabel, backTo] = {
+    calendar: ["캘린더로 돌아가기", () => go("calendar", {}, -1)],
+    report: [
+      "리포트로 돌아가기",
+      () => go("report", { day: r.date, from: reportFrom }, -1),
+    ],
+  }[from] || ["돌아가기", goHome];
   // 하단 버튼: [이 구역 기록 보내기] + [다음 구역 청소하기 / 마무리 / 돌아가기]
   const shareReason = r.syncError
     ? "서버에 저장된 뒤 보낼 수 있어요."
@@ -3762,12 +3727,6 @@ PAGES.record = ({ id, from = "home", reportFrom = "home" }) => {
     : r.shared
       ? `<button class="btn sent" disabled>${ICON.check}${partner}님께 보냈어요</button>`
       : `<button class="btn tap" data-act="share" ${shareReason ? "disabled" : ""}>청소 기록을 ${partner}님께 보내기</button>`;
-  const backLabel =
-    from === "calendar"
-      ? "캘린더로 돌아가기"
-      : from === "report"
-        ? "리포트로 돌아가기"
-        : "돌아가기";
   const nextBtn =
     ownToday && remaining.length
       ? `<button class="btn soft tap" data-act="nextZone">다음 구역 청소하기</button>`
@@ -3785,11 +3744,15 @@ PAGES.record = ({ id, from = "home", reportFrom = "home" }) => {
     html: `
       <p class="eyebrow rise">${r.date === today ? "오늘" : shortDate(r.date)} · ${PEOPLE[r.user] || ""}님의 청소</p>
       <h1 class="title rise" style="--i:1">${r.date === today ? "오늘 " : ""}${topic(zone.name)}<br>이렇게 청소했어요!</h1>
-      <div class="seg rise" style="--i:2" data-i="${app.compareMode === "goal-current" ? 1 : 0}" role="group" aria-label="비교 방식">
-        <span class="seg-ind"></span>
-        <button class="tap" data-act="mode" data-mode="before-after" aria-pressed="${app.compareMode === "before-after"}">청소 전 / 청소 후</button>
-        <button class="tap" data-act="mode" data-mode="goal-current" aria-pressed="${app.compareMode === "goal-current"}">목표 상태 / 현재 상태</button>
-      </div>
+      ${segControl(
+        "비교 방식",
+        [
+          ["before-after", "청소 전 / 청소 후"],
+          ["goal-current", "목표 상태 / 현재 상태"],
+        ],
+        app.compareMode,
+        2,
+      )}
       <div class="compare-holder rise" style="--i:3">${compareFor(r, app.compareMode)}</div>
       <div class="compare-hint rise" style="--i:3">${hintFor(r, app.compareMode)}</div>
       <dl class="meta rise" style="--i:4">
@@ -3820,23 +3783,13 @@ PAGES.record = ({ id, from = "home", reportFrom = "home" }) => {
     },
     actions: {
       back: backTo,
-      share: async (t) => {
-        t.disabled = true; // 두 번 눌러도 한 번만 전송
-        t.innerHTML = `<span class="spinner"></span>보내는 중…`;
-        try {
-          await shareRecord(r);
-          toast(
-            `공유 완료 · ${partner}님께 ${zone.name} 기록을 보냈어요.`,
-            3200,
-          );
-          softRefresh();
-        } catch (error) {
-          console.error("[공유 실패]", error);
-          t.disabled = false;
-          t.textContent = "다시 보내기";
-          toast(`보내지 못했어요: ${errText(error)}`, 5000);
-        }
-      },
+      share: (t) =>
+        sendAction(
+          t,
+          () => shareRecord(r),
+          `공유 완료 · ${partner}님께 ${zone.name} 기록을 보냈어요.`,
+          3200,
+        ),
       // 휴지통: 확인 팝업 → 서버에서 이 구역의 오늘 기록 삭제 → 구역을 '청소 전'으로 되돌림
       remove: async (t) => {
         const ok = await confirmDialog({
@@ -3850,7 +3803,7 @@ PAGES.record = ({ id, from = "home", reportFrom = "home" }) => {
           await deleteRecord(r);
           app.selectedZone = r.zoneId; // 바로 다시 청소할 수 있게 선택해 둠
           toast(`${zone.name} 기록을 삭제했어요. 다시 청소할 수 있어요.`, 3200);
-          go("home", {}, -1);
+          goHome();
         } catch (error) {
           console.error("[삭제 실패]", error);
           t.disabled = false;
@@ -3858,27 +3811,21 @@ PAGES.record = ({ id, from = "home", reportFrom = "home" }) => {
         }
       },
       retrySync: async (t) => {
-        t.disabled = true;
-        t.innerHTML = `<span class="spinner"></span>서버에 저장하는 중…`;
+        const restore = busy(t, "서버에 저장하는 중…");
         try {
           await retrySync(r);
           toast("공유 서버에 저장했어요.");
           softRefresh();
         } catch (error) {
           r.syncError = errText(error);
-          t.disabled = false;
-          t.innerHTML = `${ICON.refresh}서버에 다시 저장하기`;
+          restore(`${ICON.refresh}서버에 다시 저장하기`);
           toast(`다시 저장하지 못했어요: ${r.syncError}`, 5000);
         }
       },
       mode: (t, e, el) => {
-        const mode = t.dataset.mode;
-        if (mode === app.compareMode) return;
-        app.compareMode = mode;
-        $(".seg", el).dataset.i = mode === "goal-current" ? "1" : "0";
-        $$(".seg button", el).forEach((b) =>
-          b.setAttribute("aria-pressed", String(b === t)),
-        );
+        if (t.dataset.mode === app.compareMode) return;
+        app.compareMode = t.dataset.mode;
+        selectSeg(el, t);
         swapCompare(el, r);
       },
       goalFromRecord: async (t, e, el) => {
@@ -3894,7 +3841,7 @@ PAGES.record = ({ id, from = "home", reportFrom = "home" }) => {
           toast(`등록하지 못했어요: ${errText(error)}`, 4200);
         }
       },
-      nextZone: () => go("home", {}, -1),
+      nextZone: goHome,
       complete: () => go("complete"),
     },
   };
@@ -4012,11 +3959,7 @@ function bindCompare(box) {
   box.addEventListener("pointerdown", (event) => {
     down = { x: event.clientX, id: event.pointerId };
     dragging = false;
-    try {
-      box.setPointerCapture(event.pointerId);
-    } catch {
-      /* 무시 */
-    }
+    capturePointer(box, event);
   });
   box.addEventListener("pointermove", (event) => {
     if (!down || event.pointerId !== down.id) return;
@@ -4046,12 +3989,9 @@ function bindCompare(box) {
 /* ── 10-2. 화면: 오늘의 청소 완료 ───────────────────────── */
 PAGES.complete = () => {
   const s = todayState();
-  if (!s.complete) {
-    setTimeout(() => go("home", {}, -1));
-    return null;
-  }
-  const recs = ZONES.map((z) => s.byZone[z.id]);
-  const total = recs.reduce((a, r) => a + (r.durationSec || 0), 0);
+  if (!s.complete) return bounce();
+  const recs = zoneRecords(s.byZone);
+  const { total } = timeSpan(recs);
   return {
     bar: bar({ start: backBtn() }),
     html: `
@@ -4063,7 +4003,7 @@ PAGES.complete = () => {
       </div>`,
     foot: `<button class="btn tap" data-act="toCalendar">청소 캘린더로 가기</button>
       ${s.allShared ? "" : `<p class="foot-caption">아직 보내지 않은 구역 ${s.unshared.length}곳은 캘린더에서 ${PEOPLE[s.partner]}님께 보낼 수 있어요</p>`}`,
-    back: () => go("home", {}, -1),
+    back: goHome,
     actions: {
       toCalendar: () => {
         app.calMonth = s.today.slice(0, 7);
@@ -4076,24 +4016,12 @@ PAGES.complete = () => {
 
 /* ── 10-3. 화면: 공유된 청소 리포트 (보낸 기록만) ─────────── */
 PAGES.report = ({ day, from = "home" }) => {
-  const info = dayInfo(day);
-  const recs = ZONES.map((z) => info.byZone[z.id]).filter((r) => r?.shared);
-  if (!recs.length) {
-    setTimeout(() => go("home", {}, -1));
-    return null;
-  }
+  const recs = zoneRecords(dayInfo(day).byZone).filter((r) => r.shared);
+  if (!recs.length) return bounce();
   const cleaner = recs[0].user;
-  const total = recs.reduce((a, r) => a + (r.durationSec || 0), 0);
-  const start = recs.map((r) => r.startedAt).sort()[0];
-  const end = recs
-    .map((r) => r.endedAt)
-    .sort()
-    .pop();
-  const back = () =>
-    from === "calendar" ? go("calendar", {}, -1) : go("home", {}, -1);
-  const missing = ZONES.filter((z) => !recs.some((r) => r.zoneId === z.id)).map(
-    (z) => z.name,
-  );
+  const { total, start, end } = timeSpan(recs);
+  const back = () => (from === "calendar" ? go("calendar", {}, -1) : goHome());
+  const missing = missingZones(zoneSummary(recs).byZone);
   return {
     bar: bar({ start: backBtn(), center: "청소 리포트" }),
     html: `
@@ -4105,7 +4033,7 @@ PAGES.report = ({ day, from = "home" }) => {
         .map((r, i) => {
           const z = zoneById(r.zoneId);
           return `<button class="report-zone tap rise" style="--i:${i + 3}" data-act="record" data-id="${esc(r.id)}">
-          <span class="rz-head"><b>${esc(z?.name || r.zoneName)}</b><span>${esc(r.tool)} · ${fmtDur(r.durationSec)} · ${isWipe(r) ? `일치율 ${pctText(r.coverage)}` : `${r.strokes ?? 0}회`}</span></span>
+          <span class="rz-head"><b>${esc(z?.name || r.zoneName)}</b><span>${esc(r.tool)} · ${fmtDur(r.durationSec)} · ${resultText(r, "0회")}</span></span>
           <span class="rz-pics">
             <figure><img src="${photo(r, "before") || z?.photo}" alt="${esc(r.zoneName)} 청소 전" loading="lazy"><figcaption>청소 전</figcaption></figure>
             <figure><img src="${photo(r, "after") || z?.photo}" alt="${esc(r.zoneName)} 청소 후" loading="lazy"><figcaption>청소 후</figcaption></figure>
@@ -4113,7 +4041,7 @@ PAGES.report = ({ day, from = "home" }) => {
         })
         .join("")}
       ${missing.length ? `<p class="rz-missing">아직 공유되지 않은 구역: ${missing.join(", ")}</p>` : ""}`,
-    foot: `<button class="btn soft tap" data-act="calendar">청소 캘린더 보기</button>`,
+    foot: CAL_BTN,
     back,
     actions: {
       record: (t) =>
@@ -4164,20 +4092,15 @@ function dayDetail(key) {
   const today = todayKey();
   const head = `<div class="dd-head"><h2 class="dd-date">${longDate(key)}</h2>${owner ? `<span class="dd-owner" style="--c:${PERSON[owner].color}">${PEOPLE[owner]}님 담당</span>` : `<span class="dd-owner">청소 일정 없음</span>`}</div>`;
   if (info.records.length) {
-    const recs = ZONES.map((z) => info.byZone[z.id]).filter(Boolean);
-    const total = recs.reduce((a, r) => a + (r.durationSec || 0), 0);
-    const start = recs.map((r) => r.startedAt).sort()[0];
-    const end = recs
-      .map((r) => r.endedAt)
-      .sort()
-      .pop();
+    const recs = zoneRecords(info.byZone);
+    const { total, start, end } = timeSpan(recs);
     const shareText =
       info.sharedCount === info.done
         ? `<b>${info.done}개 구역 모두 공유</b>`
         : info.sharedCount
           ? `<b>${info.sharedCount}개 구역 공유</b>`
           : "아직 공유 전";
-    const missing = ZONES.filter((z) => !info.byZone[z.id]).map((z) => z.name);
+    const missing = missingZones(info.byZone);
     return `${head}
       <p class="dd-status">${info.done === ZONES.length ? "모든 구역 완료" : `${ZONES.length}개 중 ${info.done}개 구역 완료`} · ${shareText}</p>
       <p class="caption" style="margin-top:2px">${clock(start)} – ${clock(end)} · 총 ${fmtDur(total)}</p>
@@ -4251,7 +4174,7 @@ PAGES.calendar = () => {
       </div>
       <section class="day-detail rise" style="--i:2" id="day-detail" aria-live="polite">${dayDetail(app.selDay)}</section>`,
     foot: calendarFoot(),
-    back: () => go("home", {}, -1),
+    back: goHome,
     mount: (el) => requestAnimationFrame(() => placeIndicator(el, false)),
     actions: {
       day: (t, e, el) => {
@@ -4274,25 +4197,16 @@ PAGES.calendar = () => {
       month: (t, e, el) => changeMonth(el, Number(t.dataset.dir)),
       record: (t) => go("record", { id: t.dataset.id, from: "calendar" }),
       report: (t) => go("report", { day: t.dataset.day, from: "calendar" }),
-      share: async (t) => {
+      share: (t) => {
         const s = todayState();
-        t.disabled = true;
-        t.innerHTML = `<span class="spinner"></span>보내는 중…`;
-        try {
-          await shareDay(s.today, app.user);
-          toast(
-            `공유 완료 · ${PEOPLE[s.partner]}님께 오늘의 청소 기록을 보냈어요.`,
-            4200,
-          );
-          softRefresh();
-        } catch (error) {
-          console.error("[공유 실패]", error);
-          t.disabled = false;
-          t.textContent = "다시 보내기";
-          toast(`보내지 못했어요: ${errText(error)}`, 5000);
-        }
+        return sendAction(
+          t,
+          () => shareDay(s.today, app.user),
+          `공유 완료 · ${PEOPLE[s.partner]}님께 오늘의 청소 기록을 보냈어요.`,
+          4200,
+        );
       },
-      home: () => go("home", {}, -1),
+      home: goHome,
     },
   };
 };
