@@ -396,6 +396,27 @@
     .bump { animation: bump .32s var(--ease-out); }
     @keyframes bump { 40% { transform: scale(1.18); color: var(--green-ink); } }
     .live-hint { margin-top: 8px; font-size: 12.5px; color: var(--muted); }
+    .stat-value.goal { color: var(--green-ink); }
+
+    /* 걸레 청소 — 청소 전 사진·카메라·가이드를 같은 3:4 구도로 (크기는 sketch.js가 남은 공간에 맞춤) */
+    .cam-fit { flex: 1 1 0; min-height: 240px; display: flex; align-items: center; justify-content: center; margin-top: 14px; }
+    .cam-fit > .cam { flex: none; min-height: 0; margin: 0; width: 100%; aspect-ratio: 3 / 4; }
+    .cam.area { touch-action: none; cursor: crosshair; }
+    .cam.area img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; pointer-events: none; -webkit-user-drag: none; }
+    .cam.area .cam-pill { pointer-events: none; }
+    .area-tools { display: flex; align-items: center; gap: 14px; margin-top: 12px; }
+    .area-tools .seg { flex: 0 1 190px; margin-top: 0; }
+    .area-tools .seg button { height: 34px; }
+    .area-tools .link { padding: 8px 0; }
+    .area-cap { margin-top: 6px; min-height: 39px; }
+    .area-cap b { color: var(--ink-2); font-weight: 600; }
+
+    /* 걸레질 안내 (시작 전 팝업) */
+    .guide-steps { display: grid; gap: 12px; margin: 14px 0 0; padding: 0; list-style: none; }
+    .guide-steps li { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 10px; align-items: start; font-size: 14.5px; line-height: 1.55; color: var(--ink-2); }
+    .guide-steps b { display: grid; place-items: center; width: 24px; height: 24px; margin-top: 1px; border-radius: 50%; background: var(--green-tint); color: var(--green-ink); font-size: 13px; font-weight: 700; }
+    .guide-steps em { font-style: normal; font-weight: 700; color: var(--rec); }
+    .guide-tip { margin-top: 14px; padding: 10px 12px; border-radius: 10px; background: var(--surface); font-size: 12.5px; line-height: 1.5; color: var(--muted); }
 
     /* =====================================================
        8. 결과 · 사진 비교
@@ -441,6 +462,20 @@
     .meta > div + div { padding-left: 14px; border-left: 1px solid var(--line); }
     .meta dt { font-size: 12.5px; color: var(--muted); }
     .meta dd { margin: 4px 0 0; font-size: 17px; line-height: 1.3; font-weight: 700; letter-spacing: -.02em; word-break: keep-all; }
+    /* 걸레 기록: 닦은 영역 지도 + 영역 일치율 */
+    .cov { display: grid; grid-template-columns: minmax(0, 38%) minmax(0, 1fr); gap: 16px; align-items: center; padding: 16px 0; border-bottom: 1px solid var(--line); }
+    .cov:not(:has(.cov-map)) { grid-template-columns: 1fr; }
+    .cov-map { position: relative; aspect-ratio: 3 / 4; overflow: hidden; border-radius: 12px; background: var(--surface); }
+    .cov-map img, .cov-map canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+    .cov-num { margin-top: 2px; font-size: 34px; line-height: 1.15; font-weight: 700; letter-spacing: -.02em; }
+    .cov-num small { margin-left: 2px; font-size: 18px; font-weight: 600; }
+    .cov-num.goal { color: var(--green-ink); }
+    .cov-msg { margin-top: 6px; font-size: 13.5px; line-height: 1.5; color: var(--ink-2); word-break: keep-all; }
+    .cov-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 10px; font-size: 12px; color: var(--muted); }
+    .cov-legend span { display: inline-flex; align-items: center; gap: 5px; }
+    .cov-legend i { width: 10px; height: 10px; border-radius: 3px; }
+    .cov-legend i.todo { background: rgba(229, 72, 77, .5); box-shadow: inset 0 0 0 1.5px #D63036; }
+    .cov-legend i.done { background: rgba(77, 175, 103, .55); box-shadow: inset 0 0 0 1.5px #D63036; }
     .delta { margin-top: 18px; font-size: 16px; line-height: 1.5; font-weight: 600; color: var(--green-ink); letter-spacing: -.01em; }
     .fine { margin-top: 4px; font-size: 13px; line-height: 1.55; color: var(--muted); }
 
@@ -587,6 +622,6 @@
   </div>
   <script src="https://cdn.jsdelivr.net/npm/p5@1.11.3/lib/p5.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
-  <script src="sketch.js?v=20261201-color"></script>
+  <script src="sketch.js?v=20261205-wipe"></script>
 </body>
 </html>

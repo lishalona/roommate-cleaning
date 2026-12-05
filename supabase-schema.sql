@@ -1,4 +1,4 @@
--- ROOMAKE — Supabase 스키마 (v5: 모든 기기가 하나의 공통 데이터 사용)
+-- ROOMAKE — Supabase 스키마 (v5: 모든 기기가 하나의 공통 데이터 사용 · v8: 걸레 청소 · 청소 영역 일치율)
 -- Supabase 대시보드 → SQL Editor에 이 파일 전체를 붙여 넣고 Run 하세요. 여러 번 실행해도 안전합니다.
 --
 -- 구조
@@ -15,7 +15,7 @@ create table if not exists public.cleanings (
   cleaner_name text not null check (cleaner_name in ('서현', '유경')),
   zone_id text not null check (zone_id in ('drawer', 'door', 'bathroom', 'desk')),
   zone_name text not null,
-  tool text not null check (tool in ('밀대', '물기제거 스퀴지')),
+  tool text not null check (tool in ('밀대', '물기제거 스퀴지', '걸레')), -- 스퀴지: 예전 기록 호환용
   cleaning_day date not null default ((now() at time zone 'Asia/Seoul')::date),
   started_at timestamptz not null default now(),
   ended_at timestamptz,
@@ -284,3 +284,59 @@ using (
       and name in ('demo/' || c.id::text || '/before.jpg', 'demo/' || c.id::text || '/after.jpg')
   )
 );
+
+-- ── 걸레 청소 · 청소 영역 일치율 (v8 추가) ──
+-- 이미 v7까지 실행했다면 이 부분만 실행해도 됩니다. 여러 번 실행해도 안전하고, 기존 기록은 바뀌지 않습니다.
+-- · 도구에 '걸레' 추가 ('물기제거 스퀴지'는 예전 기록이 그대로 보이도록 남겨 둠)
+-- · coverage_pct : 청소 영역 일치율(%) = 걸레가 지나간 고유 영역 ÷ 지정한 청소 영역 × 100 (밀대 기록은 null)
+-- · coverage_grid: 결과 화면에 그리는 닦은 영역 지도 "30x40:" + 칸마다 0(영역 밖)·1(닦을 곳)·2(닦은 곳)
+do $$
+declare c record;
+begin
+  for c in select conname from pg_constraint
+           where conrelid = 'public.cleanings'::regclass and contype = 'c' and pg_get_constraintdef(oid) ilike '%tool%'
+  loop
+    execute format('alter table public.cleanings drop constraint %I', c.conname);
+  end loop;
+end $$;
+alter table public.cleanings add constraint cleanings_tool_check check (tool in ('밀대', '물기제거 스퀴지', '걸레'));
+alter table public.cleanings add column if not exists coverage_pct numeric(4, 1)
+  check (coverage_pct is null or (coverage_pct >= 0 and coverage_pct <= 100));
+alter table public.cleanings add column if not exists coverage_grid text
+  check (coverage_grid is null or length(coverage_grid) <= 2000);
+
+-- 걸레 청소 종료: finish_cleaning과 같은 검증(사진·경과 시간) + 일치율 저장. 밀대 기록은 계속 finish_cleaning을 씁니다.
+create or replace function public.finish_wipe_cleaning(
+  p_id uuid, p_after_path text, p_coverage numeric, p_coverage_grid text, p_tracking_status text,
+  p_elapsed_seconds integer, p_active_seconds integer default null
+)
+returns void language plpgsql security definer set search_path = public as $$
+declare
+  target public.cleanings%rowtype;
+begin
+  if p_coverage is null or p_coverage < 0 or p_coverage > 100 then raise exception '청소 영역 일치율 값이 올바르지 않습니다.'; end if;
+  if p_coverage_grid is not null and (length(p_coverage_grid) > 2000 or p_coverage_grid !~ '^[0-9]+x[0-9]+:[012]+$') then
+    raise exception '닦은 영역 지도 값이 올바르지 않습니다.';
+  end if;
+  if p_elapsed_seconds < 0 or coalesce(p_active_seconds, 0) < 0 then raise exception '청소 기록 값이 올바르지 않습니다.'; end if;
+  if coalesce(p_active_seconds, 0) > p_elapsed_seconds then raise exception '걸레를 확인한 시간이 청소 시간보다 깁니다.'; end if;
+  if p_after_path <> 'demo/' || p_id::text || '/after.jpg' then raise exception '종료 사진 경로가 올바르지 않습니다.'; end if;
+  if not exists (select 1 from storage.objects where bucket_id = 'cleaning-photos' and name = p_after_path) then
+    raise exception '청소 후 사진이 서버에 없습니다.';
+  end if;
+  select * into target from public.cleanings
+  where id = p_id and space = 'demo' and tool = '걸레' and ended_at is null and before_path is not null for update;
+  if not found then raise exception '진행 중인 걸레 청소 기록을 찾지 못했습니다.'; end if;
+  if p_elapsed_seconds > floor(extract(epoch from (now() - target.started_at)))::integer + 2 then
+    raise exception '기록된 청소 시간이 서버 경과 시간보다 깁니다.';
+  end if;
+  update public.cleanings
+  set ended_at = now(), duration_seconds = p_elapsed_seconds, stroke_count = null,
+      coverage_pct = round(p_coverage, 1), coverage_grid = p_coverage_grid,
+      tracking_status = left(coalesce(p_tracking_status, ''), 120), active_seconds = p_active_seconds,
+      after_path = p_after_path
+  where id = p_id;
+end;
+$$;
+revoke all on function public.finish_wipe_cleaning(uuid, text, numeric, text, text, integer, integer) from public;
+grant execute on function public.finish_wipe_cleaning(uuid, text, numeric, text, text, integer, integer) to anon, authenticated;
