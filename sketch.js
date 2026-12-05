@@ -75,10 +75,10 @@ const PERSON = {
   yookyung: { color: "#5A8BDB", art: "long_hair", cx: 0.58, hx: 0.58, hy: 0.4 },
 };
 const ZONES = [
-  { id: "drawer", name: "서랍 밑", photo: "assets/drawer.jpg?v=20261205" },
-  { id: "door", name: "문 뒤", photo: "assets/door.jpg?v=20261205" },
+  { id: "drawer", name: "서랍 밑", photo: "assets/drawer.jpg?v=20261205b" },
+  { id: "door", name: "문 뒤", photo: "assets/door.jpg?v=20261205b" },
   { id: "bathroom", name: "화장실", photo: "assets/bathroom.jpg" },
-  { id: "desk", name: "책상 위", photo: "assets/desk.jpg?v=20261205" },
+  { id: "desk", name: "책상 위", photo: "assets/desk.jpg?v=20261205b" },
 ];
 const TOOLS = [
   { id: "밀대", hint: "바닥 먼지·머리카락", art: "mop" },
