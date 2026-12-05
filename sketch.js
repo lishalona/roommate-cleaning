@@ -2007,22 +2007,32 @@ function captureFrame(video) {
       canvas.width,
       canvas.height,
     );
-  return new Promise((resolve, reject) =>
-    canvas.toBlob(
-      (blob) => {
-        if (!blob) {
-          reject(new Error("사진을 촬영하지 못했어요."));
-          return;
-        }
+  return canvasToJpeg(canvas, 0.82, "사진을 촬영하지 못했어요.").then(
+    (blob) =>
+      new Promise((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve({ blob, dataUrl: reader.result });
         reader.onerror = () => reject(new Error("사진을 읽지 못했어요."));
         reader.readAsDataURL(blob);
-      },
-      "image/jpeg",
-      0.82,
-    ),
+      }),
   );
+}
+// 캔버스 → JPEG 파일. 사진 저장소는 JPEG만 받습니다.
+// 일부 Safari(아이패드 등)는 toBlob에 JPEG를 요청해도 PNG를 돌려주므로 결과 형식을 확인하고,
+// PNG가 오면 toDataURL로 JPEG를 다시 만들어 봄 → 그래도 JPEG를 못 만드는 브라우저면 형식 표시만 JPEG로 붙여 올림
+// (이미지를 보여 줄 때 브라우저는 파일 내용을 보고 PNG로 알아서 읽으므로 화면에는 그대로 보입니다)
+async function canvasToJpeg(canvas, quality, failText) {
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
+  if (blob?.type === "image/jpeg") return blob;
+  let url = "";
+  try {
+    url = canvas.toDataURL("image/jpeg", quality);
+  } catch {
+    /* 무시하고 아래로 */
+  }
+  if (url.startsWith("data:image/jpeg")) return (await fetch(url)).blob();
+  if (blob) return new Blob([blob], { type: "image/jpeg" });
+  throw new Error(failText);
 }
 // 사진 파일(목표 상태 사진)을 1200px 이하 JPEG로 줄입니다.
 async function compressImage(file) {
@@ -2033,13 +2043,7 @@ async function compressImage(file) {
   canvas.height = Math.round(source.height * scale);
   canvas.getContext("2d").drawImage(source, 0, 0, canvas.width, canvas.height);
   source.close?.();
-  return new Promise((resolve, reject) =>
-    canvas.toBlob(
-      (b) => (b ? resolve(b) : reject(new Error("사진을 변환하지 못했어요."))),
-      "image/jpeg",
-      0.82,
-    ),
-  );
+  return canvasToJpeg(canvas, 0.82, "사진을 변환하지 못했어요.");
 }
 
 /* 청소 도구 트래커 — 사용자가 네모로 감싼 밀대 헤드를 '색'으로 따라갑니다.
