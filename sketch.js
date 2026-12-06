@@ -88,7 +88,16 @@ const WIPE_TOOL = "걸레";
 const isWipe = (r) => r?.tool === WIPE_TOOL;
 const pctText = (v) => (Number.isFinite(v) ? `${Math.floor(v)}%` : "기록 없음");
 // 0=일 1=월 … 6=토 (한국 시간 기준)
-const SCHEDULE = { 1: "seohyun", 2: "yookyung", 4: "yookyung", 6: "seohyun" };
+// 2026-12-06부터 모든 담당일을 하루씩 앞당김 (순서·반복 주기는 그대로): 일 서현 · 월 유경 · 수 유경 · 금 서현
+const SCHEDULE = { 0: "seohyun", 1: "yookyung", 3: "yookyung", 5: "seohyun" };
+const SCHEDULE_FROM = "2026-12-06";
+// 그 전 날짜는 예전 일정 그대로 (지난 기록의 담당자·캘린더 표시가 바뀌지 않도록): 월 서현 · 화 유경 · 목 유경 · 토 서현
+const OLD_SCHEDULE = {
+  1: "seohyun",
+  2: "yookyung",
+  4: "yookyung",
+  6: "seohyun",
+};
 const WEEK = ["일", "월", "화", "수", "목", "금", "토"];
 
 /* ── 3. 유틸리티 ───────────────────────────────────────── */
@@ -147,7 +156,8 @@ function addMonths(ym, n) {
   return new Date(Date.UTC(y, m - 1 + n, 1, 12)).toISOString().slice(0, 7);
 }
 const weekdayOf = (key) => keyDate(key).getUTCDay();
-const ownerOn = (key) => SCHEDULE[weekdayOf(key)] || "";
+const ownerOn = (key) =>
+  (key < SCHEDULE_FROM ? OLD_SCHEDULE : SCHEDULE)[weekdayOf(key)] || "";
 function longDate(key) {
   const d = keyDate(key);
   return `${d.getUTCMonth() + 1}월 ${d.getUTCDate()}일 ${WEEK[d.getUTCDay()]}요일`;
